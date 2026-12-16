@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, FileUp, Layers, Play, ShieldAlert, Square } from 'lucide-react';
+import { ArrowDown, FileUp, Layers, Loader2, Play, ShieldAlert, Square } from 'lucide-react';
+import { formatElapsedSeconds, summarizeThinkingTail } from '../../core/terminal/status.ts';
 import { computeCommandSuggestions } from '../../core/terminal/suggestions.ts';
 import { forgeApi } from '../api.ts';
 import type { ActiveTab, BootstrapResponse, ProjectDetailResponse, TerminalEntry } from '../types.ts';
@@ -34,9 +35,16 @@ export function TerminalView({
   const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState<number>(0);
   const [navigatedSuggestions, setNavigatedSuggestions] = useState<boolean>(false);
   const [dismissedSuggestionsFor, setDismissedSuggestionsFor] = useState<string | null>(null);
+  const [isDispatching, setIsDispatching] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [loadingPhase, setLoadingPhase] = useState('Thinking...');
+  const [thinkingPreview, setThinkingPreview] = useState('');
+  const [hasStreamedDelta, setHasStreamedDelta] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState(0);
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [showContextDrawer, setShowContextDrawer] = useState(false);
+
+  const isBusy = isDispatching || isStreaming;
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -76,14 +84,28 @@ export function TerminalView({
     setNavigatedSuggestions(false);
   }, [commandInput]);
 
-  // True auto-scroll to latest streamed chunk whenever entries content changes
+  // Live elapsed timer whenever terminal is processing, thinking, or streaming
+  useEffect(() => {
+    if (!isBusy) {
+      setElapsedMs(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setElapsedMs(0);
+    const interval = setInterval(() => {
+      setElapsedMs(Date.now() - startedAt);
+    }, 100);
+    return () => clearInterval(interval);
+  }, [isBusy]);
+
+  // True auto-scroll to latest streamed chunk or thinking indicator
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
     if (isPinnedToBottomRef.current) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [entries, isStreaming]);
+  }, [entries, isBusy, thinkingPreview, hasStreamedDelta]);
 
   const handleScroll = () => {
     const el = scrollContainerRef.current;
@@ -111,7 +133,7 @@ export function TerminalView({
 
   const executeLine = async (rawLine: string) => {
     const trimmed = rawLine.trim();
-    if (!trimmed || isStreaming) {
+    if (!trimmed || isBusy) {
       return;
     }
 
@@ -120,6 +142,10 @@ export function TerminalView({
     setCommandInput('');
     setDismissedSuggestionsFor(null);
     setNavigatedSuggestions(false);
+    setHasStreamedDelta(false);
+    setThinkingPreview('');
+    setLoadingPhase('Memproses perintah...');
+    setIsDispatching(true);
     isPinnedToBottomRef.current = true;
 
     const promptPrefix = `forge@${activeSlug ?? 'global'}:~/workspace$`;
@@ -183,6 +209,8 @@ export function TerminalView({
           text: err instanceof Error ? err.message : String(err),
         },
       ]);
+    } finally {
+      setIsDispatching(false);
     }
   };
 
@@ -190,6 +218,9 @@ export function TerminalView({
     const controller = new AbortController();
     abortControllerRef.current = controller;
     setIsStreaming(true);
+    setHasStreamedDelta(false);
+    setThinkingPreview('');
+    setLoadingPhase('Menyiapkan skill & konteks...');
 
     const streamId = `asst-${Date.now()}`;
     let streamCreated = false;
@@ -201,6 +232,7 @@ export function TerminalView({
     };
 
     let accumulated = '';
+    let accumulatedReasoning = '';
     try {
       const response = await fetch('/api/terminal/stream', {
         method: 'POST',
@@ -242,8 +274,11 @@ export function TerminalView({
               count?: number;
               approvalId?: string;
             };
-            if (payload.type === 'skill_activated' && payload.skills?.length) {
+            if (payload.type === 'meta' && payload.modelId) {
+              setLoadingPhase(`Menghubungkan ke ${payload.modelId}...`);
+            } else if (payload.type === 'skill_activated' && payload.skills?.length) {
               const desc = payload.skills.map((s) => `${s.packageName}/${s.name} (${s.reason})`).join(', ');
+              setLoadingPhase(`Skill ${payload.skills[0].name} aktif · Thinking...`);
               onAppendEntries([
                 { id: `skill-${Date.now()}-${Math.random()}`, kind: 'meta', text: `[Auto Skill] ${desc}` },
               ]);
@@ -254,6 +289,11 @@ export function TerminalView({
                   : payload.status === 'approval_required'
                     ? `approval required (id: ${payload.approvalId})`
                     : payload.status ?? 'running';
+              if (payload.status === 'running') {
+                setLoadingPhase(`Riset internet: "${(payload.query ?? '').slice(0, 48)}"...`);
+              } else {
+                setLoadingPhase('Menganalisis hasil & Thinking...');
+              }
               onAppendEntries([
                 {
                   id: `tool-${Date.now()}-${Math.random()}`,
@@ -261,8 +301,14 @@ export function TerminalView({
                   text: `[Agent Tool] ${payload.tool} · ${statusText} · query: "${payload.query ?? ''}"`,
                 },
               ]);
+            } else if (payload.type === 'reasoning' && payload.text) {
+              accumulatedReasoning += payload.text;
+              setLoadingPhase('Thinking · Reasoning...');
+              setThinkingPreview(summarizeThinkingTail(accumulatedReasoning, 110));
             } else if (payload.type === 'delta' && payload.text) {
               ensureStreamEntry();
+              setHasStreamedDelta(true);
+              setLoadingPhase('Menulis respons...');
               accumulated += payload.text;
               onUpdateEntryText(streamId, accumulated);
             } else if (payload.type === 'error' && payload.error) {
@@ -290,6 +336,8 @@ export function TerminalView({
     } finally {
       abortControllerRef.current = null;
       setIsStreaming(false);
+      setHasStreamedDelta(false);
+      setThinkingPreview('');
     }
   };
 
@@ -469,7 +517,7 @@ export function TerminalView({
 
           <button
             type="button"
-            disabled={!activeSlug || isStreaming}
+            disabled={!activeSlug || isBusy}
             onClick={() => void executeLine('forge proposal run')}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-40 rounded-md whitespace-nowrap shrink-0 min-h-[36px]"
           >
@@ -605,6 +653,36 @@ export function TerminalView({
                 </pre>
               );
             })}
+
+            {/* Animated Thinking / Loading Card before first streamed token arrives */}
+            {isBusy && !hasStreamedDelta && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="terminal-thinking-indicator"
+                className="rounded-md bg-[#131922] border border-amber-500/35 px-4 py-3 space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 text-xs font-sans text-amber-300 font-medium">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                    <span>{loadingPhase}</span>
+                    <span className="inline-flex items-center gap-1 ml-0.5" aria-hidden="true">
+                      <span className="w-1 h-1 bg-amber-400 animate-pulse" />
+                      <span className="w-1 h-1 bg-amber-400/75 animate-pulse [animation-delay:150ms]" />
+                      <span className="w-1 h-1 bg-amber-400/50 animate-pulse [animation-delay:300ms]" />
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                    {formatElapsedSeconds(elapsedMs)}
+                  </span>
+                </div>
+                {thinkingPreview && (
+                  <p className="text-[11px] font-mono text-slate-400 truncate pl-6">
+                    ↳ {thinkingPreview}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {showJumpToLatest && (
@@ -696,6 +774,15 @@ export function TerminalView({
                   >
                     <Square className="w-3 h-3" aria-hidden="true" />
                     <span>Stop</span>
+                  </button>
+                ) : isDispatching ? (
+                  <button
+                    type="button"
+                    disabled
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-200 bg-[#1B2432] border border-amber-500/40 rounded-md whitespace-nowrap shrink-0"
+                  >
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    <span>Thinking</span>
                   </button>
                 ) : (
                   <button

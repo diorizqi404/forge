@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight, Check, Copy } from 'lucide-react';
+import { ArrowRight, Check, Copy, Loader2 } from 'lucide-react';
 import { parseAssistantResponse } from '../../core/terminal/suggestions.ts';
 
 interface MarkdownSnippetMessageProps {
@@ -123,7 +123,10 @@ export function MarkdownSnippetMessage({
   return (
     <div className="space-y-2.5 text-[13px] leading-relaxed text-slate-200">
       {segments.length === 0 && isStreaming && (
-        <span className="text-slate-400 font-mono text-xs">Streaming response...</span>
+        <div className="inline-flex items-center gap-2 text-amber-300 font-mono text-xs">
+          <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+          <span>Menunggu respons...</span>
+        </div>
       )}
 
       {segments.map((seg, idx) => {
@@ -201,6 +204,13 @@ export function MarkdownSnippetMessage({
               </button>
             ))}
           </div>
+        </div>
+      )}
+      {isStreaming && segments.length > 0 && (
+        <div className="inline-flex items-center gap-2 pt-1 text-[11px] font-mono text-amber-300/90">
+          <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+          <span>Menulis respons</span>
+          <span className="inline-block w-1.5 h-3.5 bg-amber-400 animate-pulse" aria-hidden="true" />
         </div>
       )}
     </div>

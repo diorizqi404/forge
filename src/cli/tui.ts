@@ -17,6 +17,11 @@ import {
   parseAssistantResponse,
   type ParsedElicitationItem,
 } from '../core/terminal/suggestions.ts';
+import {
+  formatElapsedSeconds,
+  getSpinnerFrame,
+  summarizeThinkingTail,
+} from '../core/terminal/status.ts';
 
 interface TuiEntry {
   id: string;
@@ -91,6 +96,11 @@ function ForgeOpenTuiApp({
   const [activeSlug, setActiveSlug] = useState<string | null>(initialProjectSlug);
   const [inputValue, setInputValue] = useState('');
   const [isBusy, setIsBusy] = useState(false);
+  const [loadingPhase, setLoadingPhase] = useState<string>('Thinking...');
+  const [thinkingPreview, setThinkingPreview] = useState<string>('');
+  const [hasStreamedDelta, setHasStreamedDelta] = useState<boolean>(false);
+  const [spinnerTick, setSpinnerTick] = useState<number>(0);
+  const [elapsedMs, setElapsedMs] = useState<number>(0);
   const [history, setHistory] = useState<string[]>([]);
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
   const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState<number>(0);
@@ -171,6 +181,21 @@ function ForgeOpenTuiApp({
     ]);
   };
 
+  // Animated spinner & elapsed timer whenever agent/command is thinking or streaming
+  useEffect(() => {
+    if (!isBusy) {
+      setElapsedMs(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setElapsedMs(0);
+    const interval = setInterval(() => {
+      setSpinnerTick((t) => t + 1);
+      setElapsedMs(Date.now() - startedAt);
+    }, 90);
+    return () => clearInterval(interval);
+  }, [isBusy]);
+
   // Keep scrollbox pinned to latest streamed content including after Yoga height updates
   useEffect(() => {
     scrollBoxRef.current?.scrollTo(1_000_000);
@@ -178,7 +203,7 @@ function ForgeOpenTuiApp({
       scrollBoxRef.current?.scrollTo(1_000_000);
     }, 16);
     return () => clearTimeout(timer);
-  }, [entries, latestElicitations]);
+  }, [entries, latestElicitations, isBusy, thinkingPreview]);
 
   const handleSubmit = async (raw: string) => {
     let line = raw.trim();
@@ -208,6 +233,9 @@ function ForgeOpenTuiApp({
       text: line,
     });
     setIsBusy(true);
+    setHasStreamedDelta(false);
+    setThinkingPreview('');
+    setLoadingPhase('Memproses perintah...');
 
     try {
       const proj = activeSlug ? orchestrator.store.getProjectBySlug(activeSlug) : null;
@@ -236,9 +264,11 @@ function ForgeOpenTuiApp({
             text: 'No active project. Run `forge new <slug>` or `forge open <slug>` first.',
           });
         } else {
+          setLoadingPhase('Menyiapkan skill & konteks...');
           const controller = new AbortController();
           abortRef.current = controller;
           let streamed = '';
+          let streamedReasoning = '';
           let activeSkillLabel = '';
           const streamId = `stream-${Date.now()}`;
           let streamCardCreated = false;
@@ -264,8 +294,11 @@ function ForgeOpenTuiApp({
             userMessage: result.chatPrompt,
             signal: controller.signal,
           })) {
-            if (ev.type === 'skill_activated') {
+            if (ev.type === 'meta') {
+              setLoadingPhase(`Menghubungkan ke ${ev.modelId}...`);
+            } else if (ev.type === 'skill_activated') {
               activeSkillLabel = ev.skills.map((s) => `${s.packageName}/${s.name}`).join(', ');
+              setLoadingPhase(`Skill ${activeSkillLabel} aktif · Thinking...`);
               appendEntry({
                 role: 'meta',
                 text: `◆ Auto Skill: ${activeSkillLabel} (${ev.skills[0]?.reason ?? 'matched'})`,
@@ -277,12 +310,23 @@ function ForgeOpenTuiApp({
                   : ev.status === 'approval_required'
                     ? `approval required (${ev.approvalId}) — run /approve ${ev.approvalId}`
                     : ev.status;
+              if (ev.status === 'running') {
+                setLoadingPhase(`Riset internet: "${ev.query.slice(0, 44)}"...`);
+              } else {
+                setLoadingPhase('Menganalisis hasil & Thinking...');
+              }
               appendEntry({
                 role: 'meta',
                 text: `◆ Agent Tool [${ev.tool}]: ${detail} ("${ev.query}")`,
               });
+            } else if (ev.type === 'reasoning') {
+              streamedReasoning += ev.text;
+              setLoadingPhase('Thinking · Reasoning...');
+              setThinkingPreview(summarizeThinkingTail(streamedReasoning, 88));
             } else if (ev.type === 'delta') {
               ensureStreamCard();
+              setHasStreamedDelta(true);
+              setLoadingPhase('Menulis respons...');
               streamed += ev.text;
               setEntries((prev) =>
                 prev.map((item) => (item.id === streamId ? { ...item, text: streamed } : item)),
@@ -310,6 +354,8 @@ function ForgeOpenTuiApp({
       appendEntry({ role: 'error', text: sanitizeErrorMessage(err) });
     } finally {
       setIsBusy(false);
+      setHasStreamedDelta(false);
+      setThinkingPreview('');
     }
   };
 
@@ -448,7 +494,7 @@ function ForgeOpenTuiApp({
         'text',
         { fg: isBusy ? THEME.amber : pendingApprovals.length > 0 ? THEME.cyan : THEME.emerald },
         isBusy
-          ? 'STREAMING...'
+          ? `${getSpinnerFrame(spinnerTick)} ${hasStreamedDelta ? 'STREAMING' : 'THINKING'} · ${formatElapsedSeconds(elapsedMs)}`
           : pendingApprovals.length > 0
             ? `APPROVAL REQUIRED (${pendingApprovals.length})`
             : 'READY',
@@ -494,6 +540,7 @@ function ForgeOpenTuiApp({
 
         if (entry.role === 'assistant') {
           const parsed = parseAssistantResponse(entry.text);
+          const isActiveStream = isBusy && entry.id === entries[entries.length - 1]?.id;
           return React.createElement(
             'box',
             {
@@ -509,14 +556,16 @@ function ForgeOpenTuiApp({
             React.createElement(
               'text',
               { fg: THEME.amber },
-              `◆ ${entry.label ?? 'FORGE'}`,
+              isActiveStream
+                ? `◆ ${entry.label ?? 'FORGE'}  ·  ${getSpinnerFrame(spinnerTick)} ${formatElapsedSeconds(elapsedMs)}`
+                : `◆ ${entry.label ?? 'FORGE'}`,
             ),
             React.createElement('markdown', {
               content: parsed.cleanMarkdown || (isBusy ? '_Generating response..._' : ''),
               syntaxStyle: markdownStyle,
               fg: THEME.textPrimary,
               conceal: true,
-              streaming: isBusy && entry.id === entries[entries.length - 1]?.id,
+              streaming: isActiveStream,
             }),
           );
         }
@@ -558,6 +607,34 @@ function ForgeOpenTuiApp({
           React.createElement('text', { fg: THEME.textSecondary }, entry.text),
         );
       }),
+      isBusy &&
+        !hasStreamedDelta &&
+        React.createElement(
+          'box',
+          {
+            key: 'active-thinking-indicator',
+            flexDirection: 'column',
+            flexShrink: 0,
+            height: thinkingPreview ? 4 : 3,
+            border: true,
+            borderColor: THEME.borderActive,
+            backgroundColor: THEME.surfaceAlt,
+            paddingX: 1,
+            marginBottom: 1,
+          },
+          React.createElement(
+            'text',
+            { fg: THEME.amber, height: 1 },
+            `${getSpinnerFrame(spinnerTick)} ${loadingPhase} (${formatElapsedSeconds(elapsedMs)})`,
+          ),
+          thinkingPreview
+            ? React.createElement(
+                'text',
+                { fg: THEME.textMuted, height: 1 },
+                `↳ ${thinkingPreview}`,
+              )
+            : null,
+        ),
     ),
 
     // Parsed Follow-up Prompt Snippets (replaces raw <ElicitationsGroup> XML)
@@ -668,11 +745,17 @@ function ForgeOpenTuiApp({
             { fg: THEME.textMuted, height: 1 },
             `zsh hint [Tab]: ${inputValue}${suggestions.inlineGhostSuffix}`,
           )
-        : React.createElement(
-            'text',
-            { fg: THEME.textMuted, height: 1 },
-            'Tab: accept hint  ·  ↑↓: history/menu  ·  PgUp/PgDn: scroll  ·  Ctrl+C: cancel/exit  ·  /help',
-          ),
+        : isBusy
+          ? React.createElement(
+              'text',
+              { fg: THEME.amber, height: 1 },
+              `${getSpinnerFrame(spinnerTick)} ${loadingPhase} (${formatElapsedSeconds(elapsedMs)})  ·  Ctrl+C: cancel  ·  PgUp/PgDn: scroll`,
+            )
+          : React.createElement(
+              'text',
+              { fg: THEME.textMuted, height: 1 },
+              'Tab: accept hint  ·  ↑↓: history/menu  ·  PgUp/PgDn: scroll  ·  Ctrl+C: cancel/exit  ·  /help',
+            ),
     ),
   );
 }
