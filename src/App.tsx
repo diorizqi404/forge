@@ -209,6 +209,7 @@ export default function App() {
           ) : activeTab === 'terminal' ? (
             <TerminalView
               activeSlug={activeSlug}
+              bootstrap={bootstrap}
               projectDetail={projectDetail}
               entries={currentEntries}
               onAppendEntries={handleAppendEntries}

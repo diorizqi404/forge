@@ -1,10 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { FileUp, Layers, Play, ShieldAlert, Square } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, FileUp, Layers, Play, ShieldAlert, Square } from 'lucide-react';
+import { computeCommandSuggestions } from '../../core/terminal/suggestions.ts';
 import { forgeApi } from '../api.ts';
-import type { ActiveTab, ProjectDetailResponse, TerminalEntry } from '../types.ts';
+import type { ActiveTab, BootstrapResponse, ProjectDetailResponse, TerminalEntry } from '../types.ts';
+import { MarkdownSnippetMessage } from './MarkdownSnippetMessage.tsx';
 
 interface TerminalViewProps {
   activeSlug: string | null;
+  bootstrap?: BootstrapResponse | null;
   projectDetail: ProjectDetailResponse | null;
   entries: TerminalEntry[];
   onAppendEntries: (items: TerminalEntry[]) => void;
@@ -14,39 +17,9 @@ interface TerminalViewProps {
   onNavigateTab: (tab: ActiveTab) => void;
 }
 
-const AUTOCOMPLETE_COMMANDS = [
-  '/help',
-  '/status',
-  '/model',
-  '/skills',
-  '/search ',
-  '/context',
-  '/workflow',
-  '/approve',
-  '/reject',
-  '/clear',
-  'forge new ',
-  'forge open ',
-  'forge list',
-  'forge status',
-  'forge skill list',
-  'forge skill run ',
-  'forge workflow list',
-  'forge workflow run engineering/full-innovation-proposal',
-  'forge search ',
-  'forge permission external_network allow',
-  'forge context inspect',
-  'forge proposal init',
-  'forge proposal run',
-  'forge proposal status',
-  'forge proposal resume',
-  'forge proposal review',
-  'forge proposal export --format pdf',
-  'forge doctor',
-];
-
 export function TerminalView({
   activeSlug,
+  bootstrap,
   projectDetail,
   entries,
   onAppendEntries,
@@ -58,15 +31,83 @@ export function TerminalView({
   const [commandInput, setCommandInput] = useState('');
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
+  const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState<number>(0);
+  const [navigatedSuggestions, setNavigatedSuggestions] = useState<boolean>(false);
+  const [dismissedSuggestionsFor, setDismissedSuggestionsFor] = useState<string | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [showContextDrawer, setShowContextDrawer] = useState(false);
-  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const isPinnedToBottomRef = useRef<boolean>(true);
+
+  const allSkills = useMemo(
+    () => (bootstrap?.packages ?? []).flatMap((p) => p.skills),
+    [bootstrap?.packages],
+  );
+  const projectSlugs = useMemo(
+    () => (bootstrap?.projects ?? []).map((p) => p.slug),
+    [bootstrap?.projects],
+  );
+  const modelIds = useMemo(
+    () => (bootstrap?.discovery.models ?? []).map((m) => m.id),
+    [bootstrap?.discovery.models],
+  );
+
+  const suggestions = useMemo(() => {
+    if (!commandInput.trimStart() || dismissedSuggestionsFor === commandInput) {
+      return { items: [], inlineGhostSuffix: '', topCommand: null };
+    }
+    return computeCommandSuggestions({
+      query: commandInput,
+      history,
+      skills: allSkills,
+      projectSlugs,
+      models: modelIds,
+      limit: 7,
+    });
+  }, [commandInput, dismissedSuggestionsFor, history, allSkills, projectSlugs, modelIds]);
 
   useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'auto' });
-  }, [entries.length, isStreaming]);
+    setSelectedSuggestionIdx(0);
+    setNavigatedSuggestions(false);
+  }, [commandInput]);
+
+  // True auto-scroll to latest streamed chunk whenever entries content changes
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (isPinnedToBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [entries, isStreaming]);
+
+  const handleScroll = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const pinned = distanceFromBottom < 72;
+    isPinnedToBottomRef.current = pinned;
+    setShowJumpToLatest(!pinned && entries.length > 0);
+  };
+
+  const scrollToLatest = () => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    isPinnedToBottomRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    setShowJumpToLatest(false);
+  };
+
+  const applySuggestion = (command: string) => {
+    setCommandInput(command);
+    setDismissedSuggestionsFor(null);
+    setNavigatedSuggestions(false);
+    inputRef.current?.focus();
+  };
 
   const executeLine = async (rawLine: string) => {
     const trimmed = rawLine.trim();
@@ -74,9 +115,12 @@ export function TerminalView({
       return;
     }
 
-    setHistory((prev) => [trimmed, ...prev.slice(0, 49)]);
+    setHistory((prev) => [trimmed, ...prev.filter((h) => h !== trimmed).slice(0, 49)]);
     setHistoryIndex(-1);
     setCommandInput('');
+    setDismissedSuggestionsFor(null);
+    setNavigatedSuggestions(false);
+    isPinnedToBottomRef.current = true;
 
     const promptPrefix = `forge@${activeSlug ?? 'global'}:~/workspace$`;
     const isLikelyCommand = trimmed.startsWith('/') || trimmed.startsWith('forge ') || trimmed === 'forge';
@@ -250,21 +294,63 @@ export function TerminalView({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape' && suggestions.items.length > 0) {
+      e.preventDefault();
+      setDismissedSuggestionsFor(commandInput);
+      setNavigatedSuggestions(false);
+      return;
+    }
+
     if (e.key === 'Enter') {
       e.preventDefault();
+      if (navigatedSuggestions && suggestions.items[selectedSuggestionIdx]) {
+        const picked = suggestions.items[selectedSuggestionIdx].command;
+        if (picked.endsWith(' ')) {
+          applySuggestion(picked);
+          return;
+        }
+        void executeLine(picked);
+        return;
+      }
       void executeLine(commandInput);
       return;
     }
+
+    if (e.key === 'ArrowRight' && suggestions.inlineGhostSuffix) {
+      const target = e.currentTarget;
+      if (
+        target.selectionStart === commandInput.length &&
+        target.selectionEnd === commandInput.length
+      ) {
+        e.preventDefault();
+        applySuggestion(`${commandInput}${suggestions.inlineGhostSuffix}`);
+        return;
+      }
+    }
+
     if (e.key === 'ArrowUp') {
       e.preventDefault();
+      if (suggestions.items.length > 0) {
+        setNavigatedSuggestions(true);
+        setSelectedSuggestionIdx((prev) =>
+          prev <= 0 ? suggestions.items.length - 1 : prev - 1,
+        );
+        return;
+      }
       if (history.length === 0) return;
       const nextIdx = Math.min(historyIndex + 1, history.length - 1);
       setHistoryIndex(nextIdx);
       setCommandInput(history[nextIdx]);
       return;
     }
+
     if (e.key === 'ArrowDown') {
       e.preventDefault();
+      if (suggestions.items.length > 0) {
+        setNavigatedSuggestions(true);
+        setSelectedSuggestionIdx((prev) => (prev + 1) % suggestions.items.length);
+        return;
+      }
       if (historyIndex <= 0) {
         setHistoryIndex(-1);
         setCommandInput('');
@@ -275,14 +361,18 @@ export function TerminalView({
       }
       return;
     }
+
     if (e.key === 'Tab') {
-      e.preventDefault();
-      const match = AUTOCOMPLETE_COMMANDS.find((c) => c.startsWith(commandInput));
-      if (match) {
-        setCommandInput(match);
+      if (suggestions.items.length > 0) {
+        e.preventDefault();
+        const picked = suggestions.items[selectedSuggestionIdx] ?? suggestions.items[0];
+        if (picked) {
+          applySuggestion(picked.command);
+        }
       }
       return;
     }
+
     if (e.ctrlKey && e.key.toLowerCase() === 'c' && isStreaming) {
       e.preventDefault();
       abortControllerRef.current?.abort();
@@ -427,8 +517,10 @@ export function TerminalView({
 
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Terminal Scrollback Buffer */}
-        <div className="flex-1 min-w-0 flex flex-col bg-[#0B0F17]">
+        <div className="relative flex-1 min-w-0 flex flex-col bg-[#0D1117]">
           <div
+            ref={scrollContainerRef}
+            onScroll={handleScroll}
             role="log"
             aria-label="Forge terminal output"
             aria-live="polite"
@@ -440,24 +532,25 @@ export function TerminalView({
                   FORGE Local-First Engineering Terminal
                 </p>
                 <p>
-                  Type a prompt to discuss the active project, or run explicit commands such as{' '}
-                  <code className="text-amber-400">/help</code>,{' '}
-                  <code className="text-amber-400">forge status</code>,{' '}
-                  <code className="text-amber-400">forge proposal run</code>, or{' '}
-                  <code className="text-amber-400">forge doctor</code>.
+                  Type a prompt, press <code className="text-amber-400">/</code> or{' '}
+                  <code className="text-amber-400">@</code> for zsh-style suggestions, or run{' '}
+                  <code className="text-amber-400">forge skill list</code>.
                 </p>
               </div>
             )}
 
-            {entries.map((entry) => {
+            {entries.map((entry, idx) => {
               if (entry.kind === 'command' || entry.kind === 'user') {
                 return (
-                  <div key={entry.id} className="pt-1">
+                  <div
+                    key={entry.id}
+                    className="rounded-md bg-[#131A24] border border-[#1F2937] px-3.5 py-2.5"
+                  >
                     <div className="flex items-baseline gap-2 flex-wrap">
-                      <span className="text-emerald-400 shrink-0">
+                      <span className="text-sky-400 shrink-0 text-xs">
                         {entry.meta ?? `forge@${activeSlug ?? 'global'}:~/workspace$`}
                       </span>
-                      <span className="text-slate-100 whitespace-pre-wrap break-words">
+                      <span className="text-slate-100 whitespace-pre-wrap break-words font-sans text-[13px]">
                         {entry.text}
                       </span>
                     </div>
@@ -469,7 +562,7 @@ export function TerminalView({
                 return (
                   <pre
                     key={entry.id}
-                    className="whitespace-pre-wrap break-words text-red-400 bg-red-950/25 border border-red-900/50 rounded-md px-3 py-2 text-xs"
+                    className="whitespace-pre-wrap break-words text-red-400 bg-red-950/25 border border-red-900/50 rounded-md px-3.5 py-2.5 text-xs"
                   >
                     {entry.text}
                   </pre>
@@ -480,7 +573,7 @@ export function TerminalView({
                 return (
                   <div
                     key={entry.id}
-                    className="text-amber-300/90 text-[11px] font-mono border-l-2 border-amber-500/50 pl-2.5 py-0.5"
+                    className="text-amber-300/90 text-[11px] font-mono bg-[#111620] border border-[#242E3F] rounded px-3 py-1.5"
                   >
                     {entry.text}
                   </div>
@@ -488,12 +581,17 @@ export function TerminalView({
               }
 
               if (entry.kind === 'assistant') {
+                const isLastAssistant = isStreaming && idx === entries.length - 1;
                 return (
                   <div
                     key={entry.id}
-                    className="whitespace-pre-wrap break-words text-slate-200 bg-[#131A24] border border-[#1F2937] rounded-md px-4 py-3 text-[13px]"
+                    className="bg-[#131922] border border-[#242E3F] rounded-md px-4 py-3.5 font-sans"
                   >
-                    {entry.text || (isStreaming ? 'Streaming response...' : '')}
+                    <MarkdownSnippetMessage
+                      rawText={entry.text}
+                      isStreaming={isLastAssistant}
+                      onSelectFollowUp={(query) => void executeLine(query)}
+                    />
                   </div>
                 );
               }
@@ -507,30 +605,89 @@ export function TerminalView({
                 </pre>
               );
             })}
-            <div ref={scrollEndRef} />
           </div>
 
-          {/* Interactive Shell Input Bar */}
+          {showJumpToLatest && (
+            <button
+              type="button"
+              onClick={scrollToLatest}
+              className="absolute bottom-24 right-6 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#161E29] hover:bg-[#1E293B] border border-[#334155] text-xs font-medium text-sky-300 shadow-lg"
+            >
+              <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Jump to latest</span>
+            </button>
+          )}
+
+          {/* Zsh-style Command & Skill Autocomplete Palette */}
+          {suggestions.items.length > 0 && (
+            <div
+              role="listbox"
+              aria-label="Command suggestions"
+              className="mx-4 sm:mx-5 mb-1 rounded-md border border-[#2D3A4F] bg-[#131922] shadow-xl overflow-hidden"
+            >
+              {suggestions.items.map((item, idx) => {
+                const active = idx === selectedSuggestionIdx;
+                return (
+                  <button
+                    key={item.command}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onMouseDown={(ev) => {
+                      ev.preventDefault();
+                      applySuggestion(item.command);
+                    }}
+                    className={`w-full text-left px-3.5 py-2 flex items-center justify-between gap-4 text-xs font-mono transition-colors ${
+                      active ? 'bg-[#1D2636] text-amber-300' : 'text-slate-200 hover:bg-[#18202E]'
+                    }`}
+                  >
+                    <span className="truncate font-medium">{item.command}</span>
+                    <span className="text-slate-400 font-sans truncate text-[11px]">
+                      {item.description}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Interactive Shell Input Bar with Zsh Inline Ghost Hint */}
           <div className="border-t border-[#1F2937] bg-[#0F1520] px-4 sm:px-5 py-3">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-2.5 font-mono text-[13px]">
               <label
                 htmlFor="forge-terminal-input"
-                className="text-emerald-400 whitespace-nowrap shrink-0 text-xs sm:text-[13px]"
+                className="text-sky-400 whitespace-nowrap shrink-0 text-xs sm:text-[13px]"
               >
                 forge@{activeSlug ?? 'global'}:~/workspace$
               </label>
               <div className="flex items-center gap-2 flex-1 min-w-0">
-                <input
-                  id="forge-terminal-input"
-                  type="text"
-                  value={commandInput}
-                  onChange={(e) => setCommandInput(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  placeholder="Type prompt, /help, or forge <command>..."
-                  className="flex-1 min-w-0 bg-transparent text-slate-100 placeholder:text-slate-500 focus:outline-none min-h-[36px]"
-                  autoComplete="off"
-                  spellCheck={false}
-                />
+                <div className="relative flex-1 min-w-0 flex items-center">
+                  {/* Inline Zsh Ghost Completion Layer */}
+                  {suggestions.inlineGhostSuffix && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 flex items-center whitespace-pre overflow-hidden font-mono text-[13px]"
+                    >
+                      <span className="invisible">{commandInput}</span>
+                      <span className="text-slate-500/75">{suggestions.inlineGhostSuffix}</span>
+                    </div>
+                  )}
+                  <input
+                    ref={inputRef}
+                    id="forge-terminal-input"
+                    type="text"
+                    value={commandInput}
+                    onChange={(e) => {
+                      setDismissedSuggestionsFor(null);
+                      setCommandInput(e.target.value);
+                    }}
+                    onKeyDown={handleKeyDown}
+                    placeholder="Type prompt, /help, @skill, or forge <command>..."
+                    className="relative z-10 w-full bg-transparent text-slate-100 placeholder:text-slate-500 focus:outline-none min-h-[36px]"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </div>
                 {isStreaming ? (
                   <button
                     type="button"

@@ -1,48 +1,212 @@
 import readline from 'node:readline';
-import { createCliRenderer } from '@opentui/core';
+import {
+  createCliRenderer,
+  RGBA,
+  SyntaxStyle,
+  type CliRenderer,
+  type InputRenderable,
+  type ScrollBoxRenderable,
+} from '@opentui/core';
 import { createRoot, useKeyboard, useTerminalDimensions } from '@opentui/react';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { dispatchCommand } from '../core/commands/dispatcher.ts';
 import type { ForgeOrchestrator } from '../core/orchestrator.ts';
 import { sanitizeErrorMessage } from '../core/security/redact.ts';
+import {
+  computeCommandSuggestions,
+  parseAssistantResponse,
+  type ParsedElicitationItem,
+} from '../core/terminal/suggestions.ts';
 
-interface TuiLine {
+interface TuiEntry {
   id: string;
-  role: 'system' | 'user' | 'assistant' | 'error';
+  role: 'system' | 'user' | 'assistant' | 'error' | 'meta';
   text: string;
+  label?: string;
 }
 
 interface TuiAppProps {
   orchestrator: ForgeOrchestrator;
   initialProjectSlug: string | null;
+  renderer: CliRenderer;
   onExit: () => void;
 }
 
-function ForgeOpenTuiApp({ orchestrator, initialProjectSlug, onExit }: TuiAppProps) {
+// OpenCode-inspired neutral slate + crisp amber/cyan palette
+const THEME = {
+  bg: '#0D1117',
+  surface: '#131922',
+  surfaceAlt: '#161E29',
+  userBg: '#161D27',
+  border: '#263042',
+  borderActive: '#F59E0B',
+  borderInfo: '#38BDF8',
+  textPrimary: '#E6EDF3',
+  textSecondary: '#94A3B8',
+  textMuted: '#64748B',
+  amber: '#F59E0B',
+  cyan: '#38BDF8',
+  emerald: '#34D399',
+  red: '#F87171',
+};
+
+function createOpenCodeSyntaxStyle(renderer: CliRenderer): SyntaxStyle {
+  return SyntaxStyle.fromStyles(
+    {
+      default: { fg: RGBA.fromHex(THEME.textPrimary) },
+      conceal: { fg: RGBA.fromHex('#484F58') },
+      'markup.heading': { fg: RGBA.fromHex('#7DD3FC'), bold: true },
+      'markup.heading.1': { fg: RGBA.fromHex('#38BDF8'), bold: true },
+      'markup.heading.2': { fg: RGBA.fromHex('#7DD3FC'), bold: true },
+      'markup.heading.3': { fg: RGBA.fromHex('#BAE6FD'), bold: true },
+      'markup.strong': { fg: RGBA.fromHex('#F8FAFC'), bold: true },
+      'markup.italic': { fg: RGBA.fromHex('#CBD5E1'), italic: true },
+      'markup.strikethrough': { fg: RGBA.fromHex('#64748B'), strikethrough: true },
+      'markup.raw': { fg: RGBA.fromHex('#FBBF24'), bg: RGBA.fromHex('#1A2230') },
+      'markup.raw.block': { fg: RGBA.fromHex('#E2E8F0') },
+      'markup.list': { fg: RGBA.fromHex('#38BDF8'), bold: true },
+      'markup.quote': { fg: RGBA.fromHex('#94A3B8'), italic: true },
+      'markup.link': { fg: RGBA.fromHex('#60A5FA'), underline: true },
+      'markup.link.label': { fg: RGBA.fromHex('#60A5FA'), underline: true },
+      'markup.link.url': { fg: RGBA.fromHex('#64748B') },
+      keyword: { fg: RGBA.fromHex('#FF7B72'), bold: true },
+      string: { fg: RGBA.fromHex('#A5D6FF') },
+      comment: { fg: RGBA.fromHex('#8B949E'), italic: true },
+      number: { fg: RGBA.fromHex('#79C0FF') },
+      function: { fg: RGBA.fromHex('#D2A8FF') },
+      type: { fg: RGBA.fromHex('#FFA657') },
+      punctuation: { fg: RGBA.fromHex('#94A3B8') },
+    },
+    renderer.nativeScene,
+  );
+}
+
+function ForgeOpenTuiApp({
+  orchestrator,
+  initialProjectSlug,
+  renderer,
+  onExit,
+}: TuiAppProps) {
   const { width, height } = useTerminalDimensions();
   const [activeSlug, setActiveSlug] = useState<string | null>(initialProjectSlug);
   const [inputValue, setInputValue] = useState('');
   const [isBusy, setIsBusy] = useState(false);
-  const [lines, setLines] = useState<TuiLine[]>([
+  const [history, setHistory] = useState<string[]>([]);
+  const [historyIdx, setHistoryIdx] = useState<number>(-1);
+  const [selectedSuggestionIdx, setSelectedSuggestionIdx] = useState<number>(0);
+  const [dismissedSuggestionsFor, setDismissedSuggestionsFor] = useState<string | null>(null);
+  const [cachedModels, setCachedModels] = useState<string[]>([]);
+  const [latestElicitations, setLatestElicitations] = useState<{
+    message: string;
+    items: ParsedElicitationItem[];
+  } | null>(null);
+  const [entries, setEntries] = useState<TuiEntry[]>([
     {
       id: 'welcome',
       role: 'system',
-      text: 'FORGE OpenTUI Workspace · Type /help for commands, /model to select model, or /exit to quit.',
+      text: 'FORGE OpenTUI Workspace siap. Ketik prompt langsung, tekan `/` atau `@` untuk saran perintah zsh-style, atau `/help`.',
     },
   ]);
-  const abortRef = useRef<AbortController | null>(null);
 
-  const appendLine = (role: TuiLine['role'], text: string) => {
-    setLines((prev) => [...prev.slice(-150), { id: `${Date.now()}-${Math.random()}`, role, text }]);
+  const abortRef = useRef<AbortController | null>(null);
+  const scrollBoxRef = useRef<ScrollBoxRenderable | null>(null);
+  const inputRef = useRef<InputRenderable | null>(null);
+
+  const markdownStyle = useMemo(() => createOpenCodeSyntaxStyle(renderer), [renderer]);
+
+  useEffect(() => {
+    void orchestrator.discoverModels().then((cat) => {
+      if (cat.models.length > 0) {
+        setCachedModels(cat.models.map((m) => m.id));
+      }
+    });
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, [orchestrator]);
+
+  const activeProject = useMemo(
+    () => (activeSlug ? orchestrator.store.getProjectBySlug(activeSlug) : null),
+    [orchestrator, activeSlug, entries.length],
+  );
+  const activeModel = useMemo(() => {
+    if (activeProject) {
+      return (
+        orchestrator.projectManager.getManifest(activeProject).models.default ??
+        orchestrator.getGlobalSettings().ai.default_model ??
+        'unset'
+      );
+    }
+    return orchestrator.getGlobalSettings().ai.default_model ?? 'unset';
+  }, [orchestrator, activeProject, entries.length]);
+
+  const allSkills = useMemo(() => orchestrator.skillRegistry.listAllSkills(), [orchestrator]);
+  const projectSlugs = useMemo(
+    () => orchestrator.listProjects().map((p) => p.slug),
+    [orchestrator, activeSlug, entries.length],
+  );
+
+  const suggestions = useMemo(() => {
+    if (!inputValue.trimStart() || dismissedSuggestionsFor === inputValue) {
+      return { items: [], inlineGhostSuffix: '', topCommand: null };
+    }
+    return computeCommandSuggestions({
+      query: inputValue,
+      history,
+      skills: allSkills,
+      projectSlugs,
+      models: cachedModels,
+      limit: 6,
+    });
+  }, [inputValue, dismissedSuggestionsFor, history, allSkills, projectSlugs, cachedModels]);
+
+  useEffect(() => {
+    setSelectedSuggestionIdx(0);
+  }, [suggestions.items.length, inputValue]);
+
+  const appendEntry = (entry: Omit<TuiEntry, 'id'>) => {
+    setEntries((prev) => [
+      ...prev.slice(-80),
+      { ...entry, id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}` },
+    ]);
   };
 
+  // Keep scrollbox pinned to latest streamed content including after Yoga height updates
+  useEffect(() => {
+    scrollBoxRef.current?.scrollTo(1_000_000);
+    const timer = setTimeout(() => {
+      scrollBoxRef.current?.scrollTo(1_000_000);
+    }, 16);
+    return () => clearTimeout(timer);
+  }, [entries, latestElicitations]);
+
   const handleSubmit = async (raw: string) => {
-    const line = raw.trim();
+    let line = raw.trim();
     if (!line || isBusy) {
       return;
     }
+
+    // Support quick follow-up selection via /1 .. /9
+    const pickMatch = line.match(/^\/([1-9])$/);
+    if (pickMatch && latestElicitations) {
+      const idx = Number(pickMatch[1]) - 1;
+      const chosen = latestElicitations.items[idx];
+      if (chosen) {
+        line = chosen.query;
+      }
+    }
+
     setInputValue('');
-    appendLine('user', `${activeSlug ?? 'global'} > ${line}`);
+    setHistory((prev) => [line, ...prev.filter((h) => h !== line).slice(0, 49)]);
+    setHistoryIdx(-1);
+    setDismissedSuggestionsFor(null);
+    setLatestElicitations(null);
+
+    appendEntry({
+      role: 'user',
+      label: activeSlug ? `forge@${activeSlug}` : 'forge@global',
+      text: line,
+    });
     setIsBusy(true);
 
     try {
@@ -58,21 +222,42 @@ function ForgeOpenTuiApp({ orchestrator, initialProjectSlug, onExit }: TuiAppPro
       if (result.activeProjectSlug !== undefined) {
         setActiveSlug(result.activeProjectSlug ?? null);
       }
+
       if (result.action === 'clear') {
-        setLines([]);
+        setEntries([]);
       } else if (result.action === 'exit') {
-        appendLine('system', result.output);
+        appendEntry({ role: 'system', text: result.output });
         onExit();
         return;
       } else if (result.action === 'chat_stream' && result.chatPrompt) {
         if (!proj || !session) {
-          appendLine('error', 'No active project. Run `forge new <slug>` or `forge open <slug>` first.');
+          appendEntry({
+            role: 'error',
+            text: 'No active project. Run `forge new <slug>` or `forge open <slug>` first.',
+          });
         } else {
           const controller = new AbortController();
           abortRef.current = controller;
           let streamed = '';
+          let activeSkillLabel = '';
           const streamId = `stream-${Date.now()}`;
-          setLines((prev) => [...prev, { id: streamId, role: 'assistant', text: '...' }]);
+          let streamCardCreated = false;
+
+          const ensureStreamCard = () => {
+            if (!streamCardCreated) {
+              streamCardCreated = true;
+              setEntries((prev) => [
+                ...prev.slice(-80),
+                {
+                  id: streamId,
+                  role: 'assistant',
+                  label: activeSkillLabel ? `FORGE · ${activeSkillLabel}` : `FORGE · ${activeModel}`,
+                  text: '',
+                },
+              ]);
+            }
+          };
+
           for await (const ev of orchestrator.streamChat({
             project: proj,
             sessionId: session.id,
@@ -80,32 +265,49 @@ function ForgeOpenTuiApp({ orchestrator, initialProjectSlug, onExit }: TuiAppPro
             signal: controller.signal,
           })) {
             if (ev.type === 'skill_activated') {
-              const summary = ev.skills.map((s) => `${s.packageName}/${s.name}`).join(', ');
-              appendLine('system', `[Auto Skill] ${summary}`);
+              activeSkillLabel = ev.skills.map((s) => `${s.packageName}/${s.name}`).join(', ');
+              appendEntry({
+                role: 'meta',
+                text: `◆ Auto Skill: ${activeSkillLabel} (${ev.skills[0]?.reason ?? 'matched'})`,
+              });
             } else if (ev.type === 'agent_tool') {
               const detail =
                 ev.status === 'completed'
                   ? `${ev.count ?? 0} results`
                   : ev.status === 'approval_required'
-                    ? `approval required (${ev.approvalId})`
+                    ? `approval required (${ev.approvalId}) — run /approve ${ev.approvalId}`
                     : ev.status;
-              appendLine('system', `[Agent Tool] ${ev.tool}: ${detail} ("${ev.query}")`);
+              appendEntry({
+                role: 'meta',
+                text: `◆ Agent Tool [${ev.tool}]: ${detail} ("${ev.query}")`,
+              });
             } else if (ev.type === 'delta') {
+              ensureStreamCard();
               streamed += ev.text;
-              setLines((prev) =>
+              setEntries((prev) =>
                 prev.map((item) => (item.id === streamId ? { ...item, text: streamed } : item)),
               );
             } else if (ev.type === 'error') {
-              appendLine('error', ev.error);
+              appendEntry({ role: 'error', text: ev.error });
+            }
+          }
+
+          if (streamed) {
+            const parsed = parseAssistantResponse(streamed);
+            if (parsed.elicitations) {
+              setLatestElicitations(parsed.elicitations);
             }
           }
           abortRef.current = null;
         }
       } else if (result.output) {
-        appendLine(result.ok ? 'system' : 'error', result.output);
+        appendEntry({
+          role: result.ok ? 'system' : 'error',
+          text: result.output,
+        });
       }
     } catch (err) {
-      appendLine('error', sanitizeErrorMessage(err));
+      appendEntry({ role: 'error', text: sanitizeErrorMessage(err) });
     } finally {
       setIsBusy(false);
     }
@@ -116,20 +318,102 @@ function ForgeOpenTuiApp({ orchestrator, initialProjectSlug, onExit }: TuiAppPro
       if (abortRef.current) {
         abortRef.current.abort();
         abortRef.current = null;
-        appendLine('system', '[Cancelled active stream]');
+        appendEntry({ role: 'meta', text: '[Cancelled active stream]' });
       } else {
         onExit();
       }
+      return;
+    }
+
+    if (key.ctrl && key.name === 'l') {
+      setEntries([]);
+      return;
+    }
+
+    if (key.name === 'escape' && suggestions.items.length > 0) {
+      setDismissedSuggestionsFor(inputValue);
+      return;
+    }
+
+    // Tab: Zsh-style accept highlighted/top suggestion
+    if (key.name === 'tab' && suggestions.items.length > 0) {
+      const picked = suggestions.items[selectedSuggestionIdx] ?? suggestions.items[0];
+      if (picked) {
+        setInputValue(picked.command);
+        setDismissedSuggestionsFor(null);
+        queueMicrotask(() => {
+          if (inputRef.current) {
+            inputRef.current.value = picked.command;
+            inputRef.current.gotoBufferEnd();
+          }
+        });
+      }
+      return;
+    }
+
+    // Alt+1..5: quick pick follow-up elicitation
+    if (key.option && latestElicitations && /^[1-5]$/.test(key.name)) {
+      const chosen = latestElicitations.items[Number(key.name) - 1];
+      if (chosen && !isBusy) {
+        void handleSubmit(chosen.query);
+      }
+      return;
+    }
+
+    // Navigate suggestion popup or command history
+    if (key.name === 'up') {
+      if (suggestions.items.length > 0) {
+        setSelectedSuggestionIdx((prev) =>
+          prev <= 0 ? suggestions.items.length - 1 : prev - 1,
+        );
+      } else if (history.length > 0) {
+        const nextIdx = Math.min(historyIdx + 1, history.length - 1);
+        const recalled = history[nextIdx];
+        setHistoryIdx(nextIdx);
+        setInputValue(recalled);
+        queueMicrotask(() => {
+          if (inputRef.current) {
+            inputRef.current.value = recalled;
+            inputRef.current.gotoBufferEnd();
+          }
+        });
+      }
+      return;
+    }
+
+    if (key.name === 'down') {
+      if (suggestions.items.length > 0) {
+        setSelectedSuggestionIdx((prev) => (prev + 1) % suggestions.items.length);
+      } else if (historyIdx >= 0) {
+        if (historyIdx === 0) {
+          setHistoryIdx(-1);
+          setInputValue('');
+        } else {
+          const nextIdx = historyIdx - 1;
+          const recalled = history[nextIdx];
+          setHistoryIdx(nextIdx);
+          setInputValue(recalled);
+          queueMicrotask(() => {
+            if (inputRef.current) {
+              inputRef.current.value = recalled;
+              inputRef.current.gotoBufferEnd();
+            }
+          });
+        }
+      }
+      return;
+    }
+
+    if (key.name === 'pageup') {
+      scrollBoxRef.current?.scrollBy(-8, 'step');
+    } else if (key.name === 'pagedown') {
+      scrollBoxRef.current?.scrollBy(8, 'step');
     }
   });
 
-  useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
-    };
-  }, []);
-
-  const visibleLines = lines.slice(-Math.max(8, height - 8));
+  const pendingApprovals = activeProject
+    ? orchestrator.store.listApprovals(activeProject.id, 'pending')
+    : [];
 
   return React.createElement(
     'box',
@@ -138,63 +422,257 @@ function ForgeOpenTuiApp({ orchestrator, initialProjectSlug, onExit }: TuiAppPro
       width,
       height,
       padding: 1,
-      backgroundColor: '#0B0F17',
+      backgroundColor: THEME.bg,
     },
+    // Top OpenCode-style Header Strip
     React.createElement(
       'box',
       {
-        border: true,
-        borderColor: '#1F2937',
-        paddingX: 1,
-        marginBottom: 1,
+        flexDirection: 'row',
         justifyContent: 'space-between',
+        alignItems: 'center',
+        flexShrink: 0,
+        border: true,
+        borderColor: THEME.border,
+        backgroundColor: THEME.surface,
+        paddingX: 1,
+        height: 3,
+        marginBottom: 1,
       },
-      React.createElement('text', { fg: '#F8FAFC' }, `FORGE · Project: ${activeSlug ?? 'none'}`),
-      React.createElement('text', { fg: '#D97706' }, isBusy ? 'RUNNING' : 'READY'),
+      React.createElement(
+        'text',
+        { fg: THEME.textPrimary },
+        `FORGE  ·  project:${activeSlug ?? 'none'}  ·  model:${activeModel}`,
+      ),
+      React.createElement(
+        'text',
+        { fg: isBusy ? THEME.amber : pendingApprovals.length > 0 ? THEME.cyan : THEME.emerald },
+        isBusy
+          ? 'STREAMING...'
+          : pendingApprovals.length > 0
+            ? `APPROVAL REQUIRED (${pendingApprovals.length})`
+            : 'READY',
+      ),
     ),
+
+    // Main Sticky Scrollable Conversation Area
     React.createElement(
       'scrollbox',
       {
+        ref: scrollBoxRef,
         flexGrow: 1,
+        flexShrink: 1,
+        minHeight: 6,
+        stickyScroll: true,
+        stickyStart: 'bottom',
+        scrollY: true,
         border: true,
-        borderColor: '#1F2937',
+        borderColor: THEME.border,
+        backgroundColor: THEME.bg,
         padding: 1,
       },
-      ...visibleLines.map((l) =>
-        React.createElement(
-          'text',
+      ...entries.map((entry) => {
+        if (entry.role === 'user') {
+          return React.createElement(
+            'box',
+            {
+              key: entry.id,
+              flexDirection: 'column',
+              backgroundColor: THEME.userBg,
+              border: true,
+              borderColor: '#293548',
+              paddingX: 1,
+              marginBottom: 1,
+            },
+            React.createElement(
+              'text',
+              { fg: THEME.cyan },
+              `❯ ${entry.label ?? 'you'}: ${entry.text}`,
+            ),
+          );
+        }
+
+        if (entry.role === 'assistant') {
+          const parsed = parseAssistantResponse(entry.text);
+          return React.createElement(
+            'box',
+            {
+              key: entry.id,
+              flexDirection: 'column',
+              backgroundColor: THEME.surface,
+              border: true,
+              borderColor: THEME.border,
+              paddingX: 1,
+              paddingY: 0,
+              marginBottom: 1,
+            },
+            React.createElement(
+              'text',
+              { fg: THEME.amber },
+              `◆ ${entry.label ?? 'FORGE'}`,
+            ),
+            React.createElement('markdown', {
+              content: parsed.cleanMarkdown || (isBusy ? '_Generating response..._' : ''),
+              syntaxStyle: markdownStyle,
+              fg: THEME.textPrimary,
+              conceal: true,
+              streaming: isBusy && entry.id === entries[entries.length - 1]?.id,
+            }),
+          );
+        }
+
+        if (entry.role === 'meta') {
+          return React.createElement(
+            'box',
+            { key: entry.id, paddingX: 1, marginBottom: 0 },
+            React.createElement('text', { fg: THEME.amber }, entry.text),
+          );
+        }
+
+        if (entry.role === 'error') {
+          return React.createElement(
+            'box',
+            {
+              key: entry.id,
+              border: true,
+              borderColor: THEME.red,
+              backgroundColor: '#1E1115',
+              paddingX: 1,
+              marginBottom: 1,
+            },
+            React.createElement('text', { fg: THEME.red }, entry.text),
+          );
+        }
+
+        // System / CLI command output
+        return React.createElement(
+          'box',
           {
-            key: l.id,
-            fg:
-              l.role === 'error'
-                ? '#DC2626'
-                : l.role === 'user'
-                  ? '#D97706'
-                  : l.role === 'assistant'
-                    ? '#16A34A'
-                    : '#CBD5E1',
+            key: entry.id,
+            backgroundColor: THEME.surfaceAlt,
+            border: true,
+            borderColor: '#1E293B',
+            paddingX: 1,
+            marginBottom: 1,
           },
-          l.text,
+          React.createElement('text', { fg: THEME.textSecondary }, entry.text),
+        );
+      }),
+    ),
+
+    // Parsed Follow-up Prompt Snippets (replaces raw <ElicitationsGroup> XML)
+    latestElicitations &&
+      React.createElement(
+        'box',
+        {
+          flexDirection: 'column',
+          flexShrink: 0,
+          height: Math.min(5, latestElicitations.items.length) + 3,
+          border: true,
+          borderColor: THEME.borderInfo,
+          backgroundColor: THEME.surfaceAlt,
+          paddingX: 1,
+          marginTop: 1,
+        },
+        React.createElement('text', { fg: THEME.cyan, height: 1 }, `${latestElicitations.message}  (ketik /1, /2, ... atau Alt+angka)`),
+        ...latestElicitations.items.slice(0, 5).map((item, idx) =>
+          React.createElement(
+            'text',
+            { key: `${idx}-${item.label}`, fg: THEME.textPrimary, height: 1 },
+            `  [/${idx + 1}] ${item.label}`,
+          ),
         ),
       ),
-    ),
+
+    // Zsh-Style Autocomplete Popover (above prompt bar)
+    suggestions.items.length > 0 &&
+      React.createElement(
+        'box',
+        {
+          flexDirection: 'column',
+          flexShrink: 0,
+          height: suggestions.items.length + 2,
+          border: true,
+          borderColor: '#334155',
+          backgroundColor: THEME.surfaceAlt,
+          paddingX: 1,
+          marginTop: 1,
+        },
+        ...suggestions.items.map((item, idx) => {
+          const isSelected = idx === selectedSuggestionIdx;
+          return React.createElement(
+            'box',
+            {
+              key: item.command,
+              flexDirection: 'row',
+              justifyContent: 'space-between',
+              height: 1,
+              backgroundColor: isSelected ? '#1E293B' : undefined,
+            },
+            React.createElement(
+              'text',
+              { fg: isSelected ? THEME.amber : THEME.textPrimary, height: 1 },
+              `${isSelected ? '▸ ' : '  '}${item.command}`,
+            ),
+            React.createElement(
+              'text',
+              { fg: THEME.textMuted, height: 1 },
+              ` ${item.description.slice(0, Math.max(18, width - 48))}`,
+            ),
+          );
+        }),
+      ),
+
+    // Prompt Input Bar + Zsh Ghost Hint
     React.createElement(
       'box',
       {
+        flexDirection: 'column',
+        flexShrink: 0,
+        height: 4,
         border: true,
-        borderColor: '#334155',
+        borderColor: isBusy ? THEME.amber : THEME.borderActive,
+        backgroundColor: THEME.surface,
         marginTop: 1,
         paddingX: 1,
       },
-      React.createElement('input', {
-        focused: true,
-        value: inputValue,
-        placeholder: 'Type prompt, /help, or forge <command>...',
-        onInput: (val: string) => setInputValue(val),
-        onSubmit: () => {
-          void handleSubmit(inputValue);
-        },
-      }),
+      React.createElement(
+        'box',
+        { flexDirection: 'row', alignItems: 'center', height: 1 },
+        React.createElement(
+          'text',
+          { fg: THEME.emerald, height: 1 },
+          `forge@${activeSlug ?? 'global'} ❯ `,
+        ),
+        React.createElement('input', {
+          ref: inputRef,
+          focused: true,
+          flexGrow: 1,
+          height: 1,
+          value: inputValue,
+          textColor: THEME.textPrimary,
+          backgroundColor: THEME.surface,
+          placeholder: 'Tanya sesuatu, ketik / untuk command, @ untuk skill, atau forge ...',
+          onInput: (val: string) => {
+            setDismissedSuggestionsFor(null);
+            setInputValue(val);
+          },
+          onSubmit: (submitted: string) => {
+            void handleSubmit(submitted || inputRef.current?.value || inputValue);
+          },
+        }),
+      ),
+      suggestions.inlineGhostSuffix
+        ? React.createElement(
+            'text',
+            { fg: THEME.textMuted, height: 1 },
+            `zsh hint [Tab]: ${inputValue}${suggestions.inlineGhostSuffix}`,
+          )
+        : React.createElement(
+            'text',
+            { fg: THEME.textMuted, height: 1 },
+            'Tab: accept hint  ·  ↑↓: history/menu  ·  PgUp/PgDn: scroll  ·  Ctrl+C: cancel/exit  ·  /help',
+          ),
     ),
   );
 }
@@ -220,6 +698,7 @@ export async function startInteractiveTerminal(
           React.createElement(ForgeOpenTuiApp, {
             orchestrator,
             initialProjectSlug,
+            renderer,
             onExit: cleanup,
           }),
         );
@@ -231,6 +710,7 @@ export async function startInteractiveTerminal(
   }
 
   let currentSlug = initialProjectSlug;
+  let lastElicitations: ParsedElicitationItem[] = [];
   const rl = readline.createInterface({
     input: process.stdin,
     output: process.stdout,
@@ -241,10 +721,18 @@ export async function startInteractiveTerminal(
   rl.prompt();
 
   for await (const line of rl) {
-    const trimmed = line.trim();
+    let trimmed = line.trim();
     if (!trimmed) {
       rl.prompt();
       continue;
+    }
+
+    const pickMatch = trimmed.match(/^\/([1-9])$/);
+    if (pickMatch && lastElicitations.length > 0) {
+      const chosen = lastElicitations[Number(pickMatch[1]) - 1];
+      if (chosen) {
+        trimmed = chosen.query;
+      }
     }
 
     const proj = currentSlug ? orchestrator.store.getProjectBySlug(currentSlug) : null;
@@ -272,6 +760,7 @@ export async function startInteractiveTerminal(
         console.error('No active project. Run `forge new <slug>` or `forge open <slug>` first.');
       } else {
         try {
+          let full = '';
           for await (const ev of orchestrator.streamChat({
             project: proj,
             sessionId: session.id,
@@ -288,12 +777,23 @@ export async function startInteractiveTerminal(
                     : ev.status;
               console.log(`[Agent Tool] ${ev.tool}: ${detail} ("${ev.query}")`);
             } else if (ev.type === 'delta') {
+              full += ev.text;
               process.stdout.write(ev.text);
             } else if (ev.type === 'error') {
               console.error(`\n[Error] ${ev.error}`);
             }
           }
           process.stdout.write('\n');
+          const parsed = parseAssistantResponse(full);
+          if (parsed.elicitations) {
+            lastElicitations = parsed.elicitations.items;
+            console.log(`\n${parsed.elicitations.message}`);
+            parsed.elicitations.items.forEach((item, i) => {
+              console.log(`  [/${i + 1}] ${item.label}`);
+            });
+          } else {
+            lastElicitations = [];
+          }
         } catch (err) {
           console.error(sanitizeErrorMessage(err));
         }
