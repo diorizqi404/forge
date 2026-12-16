@@ -1,0 +1,8 @@
+{
+  "name": "FORGE — CLI-First AI Engineering Workspace",
+  "description": "Local-first AI workflow orchestration workspace with isolated projects, manual OmniRoute model selection, approval gates, and LaTeX proposal engineering.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

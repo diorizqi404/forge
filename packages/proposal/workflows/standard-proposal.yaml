@@ -1,0 +1,162 @@
+name: standard-proposal
+version: "1.0.0"
+description: Deterministic 8-skill proposal engineering workflow with human-in-the-loop approval gates and modular LaTeX/PDF/DOCX export.
+steps:
+  - id: rulebook_analysis
+    name: Rulebook Analysis
+    type: skill
+    skill: rulebook-analysis
+    depends_on: []
+    inputs:
+      rulebook: context/rulebook
+      brief: context/brief
+    outputs:
+      - artifacts/proposal/rulebook-analysis.json
+      - artifacts/proposal/rulebook-analysis.md
+    approval_required: false
+
+  - id: research
+    name: Domain & Problem Research
+    type: skill
+    skill: research
+    depends_on:
+      - rulebook_analysis
+    inputs:
+      rulebook_analysis: artifacts/proposal/rulebook-analysis.md
+      brief: context/brief
+    outputs:
+      - artifacts/proposal/research.md
+    approval_required: false
+
+  - id: ideation
+    name: Concept Ideation
+    type: skill
+    skill: ideation
+    depends_on:
+      - research
+    inputs:
+      rulebook_analysis: artifacts/proposal/rulebook-analysis.md
+      research: artifacts/proposal/research.md
+    outputs:
+      - artifacts/proposal/ideation.md
+    approval_required: false
+
+  - id: idea_evaluation
+    name: Rubric Idea Evaluation
+    type: skill
+    skill: idea-evaluation
+    depends_on:
+      - ideation
+    inputs:
+      rulebook_analysis: artifacts/proposal/rulebook-analysis.json
+      ideation: artifacts/proposal/ideation.md
+    outputs:
+      - artifacts/proposal/idea-evaluation.md
+    approval_required: false
+
+  - id: idea_approval
+    name: Human Idea Approval Gate
+    type: approval_gate
+    depends_on:
+      - idea_evaluation
+    inputs:
+      idea_evaluation: artifacts/proposal/idea-evaluation.md
+    outputs:
+      - knowledge/approved-idea.md
+    approval_required: true
+
+  - id: technical_architecture
+    name: Technical Architecture
+    type: skill
+    skill: technical-architecture
+    depends_on:
+      - idea_approval
+    inputs:
+      approved_idea: knowledge/approved-idea.md
+      rulebook_analysis: artifacts/proposal/rulebook-analysis.md
+    outputs:
+      - artifacts/proposal/technical-architecture.md
+    approval_required: false
+
+  - id: business_impact
+    name: Business & Impact Analysis
+    type: skill
+    skill: business-impact
+    depends_on:
+      - idea_approval
+    inputs:
+      approved_idea: knowledge/approved-idea.md
+      research: artifacts/proposal/research.md
+      rulebook_analysis: artifacts/proposal/rulebook-analysis.md
+    outputs:
+      - artifacts/proposal/business-impact.md
+    approval_required: false
+
+  - id: proposal_writer
+    name: Modular LaTeX Proposal Writer
+    type: skill
+    skill: proposal-writer
+    depends_on:
+      - technical_architecture
+      - business_impact
+    inputs:
+      rulebook_analysis: artifacts/proposal/rulebook-analysis.json
+      approved_idea: knowledge/approved-idea.md
+      technical_architecture: artifacts/proposal/technical-architecture.md
+      business_impact: artifacts/proposal/business-impact.md
+    outputs:
+      - artifacts/proposal/proposal/main.tex
+      - artifacts/proposal/proposal/preamble.tex
+      - artifacts/proposal/proposal/metadata.tex
+      - artifacts/proposal/proposal/references.bib
+    approval_required: false
+
+  - id: judge_audit
+    name: Rubric Judge Audit
+    type: skill
+    skill: judge-audit
+    depends_on:
+      - proposal_writer
+    inputs:
+      rulebook_analysis: artifacts/proposal/rulebook-analysis.json
+      proposal_main: artifacts/proposal/proposal/main.tex
+    outputs:
+      - artifacts/proposal/review/rubric-audit.md
+      - artifacts/proposal/review/revision-log.md
+    approval_required: false
+
+  - id: final_approval
+    name: Human Final Proposal Approval Gate
+    type: approval_gate
+    depends_on:
+      - judge_audit
+    inputs:
+      rubric_audit: artifacts/proposal/review/rubric-audit.md
+      proposal_main: artifacts/proposal/proposal/main.tex
+    outputs:
+      - artifacts/proposal/review/final-approval.md
+    approval_required: true
+
+  - id: latex_compile
+    name: LaTeX PDF Compilation
+    type: tool
+    tool: latex_compile
+    depends_on:
+      - final_approval
+    inputs:
+      tex_entry: artifacts/proposal/proposal/main.tex
+    outputs:
+      - artifacts/proposal/exports/proposal.pdf
+    approval_required: true
+
+  - id: pandoc_export
+    name: Pandoc DOCX Export
+    type: tool
+    tool: pandoc_export
+    depends_on:
+      - final_approval
+    inputs:
+      tex_entry: artifacts/proposal/proposal/main.tex
+    outputs:
+      - artifacts/proposal/exports/proposal.docx
+    approval_required: true

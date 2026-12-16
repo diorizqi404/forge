@@ -1,0 +1,17 @@
+name: proposal
+version: "1.0.0"
+description: End-to-end hackathon and technical proposal engineering package with rubric analysis, ideation, approval gates, modular LaTeX authoring, and judge audit.
+skills:
+  - rulebook-analysis
+  - research
+  - ideation
+  - idea-evaluation
+  - technical-architecture
+  - business-impact
+  - proposal-writer
+  - judge-audit
+workflows:
+  - standard-proposal
+templates:
+  - latex/main.tex.tpl
+  - latex/preamble.tex.tpl

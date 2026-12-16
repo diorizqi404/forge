@@ -1,0 +1,43 @@
+name: proposal-writer
+version: "1.0.0"
+description: Author modular LaTeX proposal sources (main.tex, preamble.tex, metadata.tex, chapters/*.tex, references.bib) derived dynamically from rulebook required sections.
+inputs:
+  - name: rulebook_analysis
+    type: json
+    required: true
+  - name: approved_idea
+    type: markdown
+    required: true
+  - name: technical_architecture
+    type: markdown
+    required: true
+  - name: business_impact
+    type: markdown
+    required: true
+outputs:
+  - name: main_tex
+    type: latex
+    path: artifacts/proposal/proposal/main.tex
+  - name: preamble_tex
+    type: latex
+    path: artifacts/proposal/proposal/preamble.tex
+  - name: metadata_tex
+    type: latex
+    path: artifacts/proposal/proposal/metadata.tex
+  - name: references_bib
+    type: text
+    path: artifacts/proposal/proposal/references.bib
+model:
+  capability_hints:
+    - writing
+    - structured_output
+  user_selectable: true
+  recommended_reasoning_effort: high
+tools:
+  - project_file_read
+permissions:
+  file_write: approval
+  shell_execute: deny
+approval:
+  before_execution: false
+  before_persisting_output: false

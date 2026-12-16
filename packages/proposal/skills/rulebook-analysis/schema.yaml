@@ -1,0 +1,31 @@
+name: rulebook-analysis
+version: "1.0.0"
+description: Extract competition theme, eligibility, scoring rubric, required proposal sections, page limits, and submission format from ingested rulebook and brief files.
+inputs:
+  - name: rulebook
+    type: markdown
+    required: true
+  - name: brief
+    type: markdown
+    required: false
+outputs:
+  - name: rulebook_json
+    type: json
+    path: artifacts/proposal/rulebook-analysis.json
+  - name: rulebook_summary
+    type: markdown
+    path: artifacts/proposal/rulebook-analysis.md
+model:
+  capability_hints:
+    - reasoning
+    - structured_output
+  user_selectable: true
+  recommended_reasoning_effort: medium
+tools:
+  - project_file_read
+permissions:
+  file_write: approval
+  shell_execute: deny
+approval:
+  before_execution: false
+  before_persisting_output: false

@@ -1,0 +1,27 @@
+name: idea-evaluation
+version: "1.0.0"
+description: Score candidate concepts against the competition rubric and feasibility criteria, documenting trade-offs for human approval.
+inputs:
+  - name: rulebook_analysis
+    type: json
+    required: true
+  - name: ideation
+    type: markdown
+    required: true
+outputs:
+  - name: evaluation_matrix
+    type: markdown
+    path: artifacts/proposal/idea-evaluation.md
+model:
+  capability_hints:
+    - reasoning
+  user_selectable: true
+  recommended_reasoning_effort: high
+tools:
+  - project_file_read
+permissions:
+  file_write: approval
+  shell_execute: deny
+approval:
+  before_execution: false
+  before_persisting_output: false

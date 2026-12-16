@@ -1,0 +1,30 @@
+name: business-impact
+version: "1.0.0"
+description: Analyze target users, value proposition, adoption strategy, measurable impact, and operational sustainability.
+inputs:
+  - name: approved_idea
+    type: markdown
+    required: true
+  - name: research
+    type: markdown
+    required: true
+  - name: rulebook_analysis
+    type: markdown
+    required: true
+outputs:
+  - name: business_impact
+    type: markdown
+    path: artifacts/proposal/business-impact.md
+model:
+  capability_hints:
+    - reasoning
+  user_selectable: true
+  recommended_reasoning_effort: medium
+tools:
+  - project_file_read
+permissions:
+  file_write: approval
+  shell_execute: deny
+approval:
+  before_execution: false
+  before_persisting_output: false

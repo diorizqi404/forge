@@ -1,0 +1,27 @@
+name: technical-architecture
+version: "1.0.0"
+description: Design system architecture, data flow, stack, security boundaries, and MVP scope from the human-approved concept.
+inputs:
+  - name: approved_idea
+    type: markdown
+    required: true
+  - name: rulebook_analysis
+    type: markdown
+    required: true
+outputs:
+  - name: architecture
+    type: markdown
+    path: artifacts/proposal/technical-architecture.md
+model:
+  capability_hints:
+    - reasoning
+  user_selectable: true
+  recommended_reasoning_effort: high
+tools:
+  - project_file_read
+permissions:
+  file_write: approval
+  shell_execute: deny
+approval:
+  before_execution: false
+  before_persisting_output: true
