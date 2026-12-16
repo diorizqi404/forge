@@ -1,0 +1,55 @@
+name: research-intelligence
+version: "1.0.0"
+description: Conduct internet search, academic paper discovery, thematic literature review, evidence synthesis, and citation verification with strict fact-vs-hypothesis separation.
+triggers:
+  - research
+  - riset
+  - jurnal
+  - paper
+  - literatur
+  - literature review
+  - evidence synthesis
+  - verifikasi sumber
+  - cari di internet
+  - cari referensi
+  - pustaka
+  - state of the art
+  - scholar
+  - arxiv
+  - doi
+attribution: Adapted from K-Dense-AI/scientific-agent-skills (MIT) and bytedance/deer-flow (MIT) for FORGE.
+inputs:
+  - name: topic_brief
+    type: markdown
+    required: true
+    description: Research question, domain scope, or project brief
+  - name: rulebook_or_scope
+    type: markdown
+    required: false
+    description: Optional competition rubric or scope constraints
+  - name: existing_sources
+    type: markdown
+    required: false
+    description: Previously ingested documents or search notes
+outputs:
+  - name: literature_review
+    type: markdown
+    path: artifacts/research/literature-review.md
+    description: Thematic evidence synthesis and citation-ready references
+model:
+  capability_hints:
+    - reasoning
+    - structured_output
+  user_selectable: true
+  recommended_reasoning_effort: medium
+tools:
+  - project_file_read
+  - internet_search
+  - web_fetch
+permissions:
+  file_write: approval
+  shell_execute: deny
+  external_network: approval
+approval:
+  before_execution: false
+  before_persisting_output: false

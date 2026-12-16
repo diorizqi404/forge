@@ -288,12 +288,13 @@ export class ForgeStore {
     runInTransaction(this.db, () => {
       this.db
         .prepare(
-          `INSERT INTO workflow_runs (id, project_id, workflow_name, workflow_version, status, selected_model, input_snapshot_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+          `INSERT INTO workflow_runs (id, project_id, package_name, workflow_name, workflow_version, status, selected_model, input_snapshot_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
         )
         .run(
           runId,
           input.projectId,
+          input.definition.packageName,
           input.definition.name,
           input.definition.version,
           input.selectedModel,
@@ -566,6 +567,7 @@ export class ForgeStore {
     return {
       id: String(row.id),
       projectId: String(row.project_id),
+      packageName: row.package_name ? String(row.package_name) : 'proposal',
       workflowName: String(row.workflow_name),
       workflowVersion: String(row.workflow_version),
       status: row.status as WorkflowRunStatus,

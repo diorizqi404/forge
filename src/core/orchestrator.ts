@@ -18,8 +18,13 @@ import { ingestDocument, type IngestionResult } from './context/ingestion.ts';
 import { resolveProjectPath } from './security/paths.ts';
 import { sanitizeErrorMessage } from './security/redact.ts';
 import { SkillRegistry } from './skills/registry.ts';
+import { detectAgentSearchNeed, matchSkillsForPrompt } from './skills/router.ts';
 import { ForgeStore } from './storage/forge-store.ts';
 import { runDoctor } from './system/doctor.ts';
+import {
+  formatSearchResultsForContext,
+  type InternetSearchResponse,
+} from './tools/internet.ts';
 import { ToolRegistry } from './tools/registry.ts';
 import type {
   ApprovalRecord,
@@ -190,6 +195,221 @@ export class ForgeOrchestrator {
     });
   }
 
+  setProjectPermission(
+    project: ProjectRecord,
+    permissionKey: 'file_write' | 'shell_execute' | 'external_network',
+    mode: 'allow' | 'approval' | 'deny',
+  ): void {
+    const manifest = this.projectManager.getManifest(project);
+    manifest.permissions[permissionKey] = mode;
+    this.projectManager.saveManifest(project, manifest);
+    this.store.recordAuditEvent({
+      projectId: project.id,
+      eventType: 'permission.updated',
+      actor: 'user',
+      summary: `Set ${permissionKey} permission to "${mode}" for project "${project.slug}"`,
+      metadata: { permissionKey, mode },
+    });
+  }
+
+  async runInternetSearch(input: {
+    project: ProjectRecord;
+    query: string;
+    mode?: 'all' | 'web' | 'scholarly';
+    maxResults?: number;
+    explicitUserTrigger?: boolean;
+  }): Promise<InternetSearchResponse> {
+    const manifest = this.projectManager.getManifest(input.project);
+    if (manifest.permissions.external_network === 'deny') {
+      throw new Error(
+        `External network access is denied for project "${input.project.slug}". Update it with \`forge permission external_network allow\`.`,
+      );
+    }
+    const approved =
+      manifest.permissions.external_network === 'allow' || Boolean(input.explicitUserTrigger);
+
+    const result = await this.toolRegistry.invoke<InternetSearchResponse>(
+      'internet_search',
+      {
+        project: input.project,
+        store: this.store,
+        approved,
+      },
+      {
+        query: input.query,
+        mode: input.mode ?? 'all',
+        maxResults: input.maxResults ?? 6,
+      },
+    );
+
+    const formatted = formatSearchResultsForContext(result);
+    const outRel = 'artifacts/research/last-search.md';
+    const outAbs = resolveProjectPath(input.project.rootPath, outRel);
+    fs.mkdirSync(path.dirname(outAbs), { recursive: true });
+    fs.writeFileSync(outAbs, formatted, 'utf8');
+    this.store.recordArtifact({
+      projectId: input.project.id,
+      relativePath: outRel,
+      status: 'promoted',
+      content: formatted,
+      mimeType: 'text/markdown',
+    });
+
+    return result;
+  }
+
+  async runSkillStandalone(input: {
+    project: ProjectRecord;
+    skillRef: string;
+    userPrompt?: string;
+    explicitModel?: string | null;
+    approveNetwork?: boolean;
+  }): Promise<{
+    skillName: string;
+    packageName: string;
+    modelId: string;
+    outputPath: string;
+    promoted: boolean;
+    approvalId: string | null;
+    content: string;
+    searchCount: number;
+  }> {
+    const skill = this.skillRegistry.getSkill('engineering', input.skillRef);
+    if (!skill) {
+      throw new Error(`Skill "${input.skillRef}" not found. Run \`forge skills\` to list available skills.`);
+    }
+    const settings = loadGlobalSettings();
+    const manifest = this.projectManager.getManifest(input.project);
+    const resolved = resolveModelSelection({
+      explicitModel: input.explicitModel,
+      stepKey: `${skill.packageName}.${skill.name}`,
+      projectManifest: manifest,
+      globalSettings: settings,
+    });
+    persistModelSelection(this.store, input.project, `skill.${skill.name}`, resolved);
+
+    const workflowInputs: Record<string, string> = {};
+    if (input.userPrompt?.trim()) {
+      workflowInputs.user_objective = input.userPrompt.trim();
+    }
+
+    // Wire existing scoped artifacts that match declared skill inputs
+    const candidateArtifactMap: Record<string, string[]> = {
+      pedoman_or_template: ['artifacts/proposal/rulebook-analysis.md'],
+      rulebook_or_scope: ['artifacts/proposal/rulebook-analysis.md'],
+      rulebook_or_criteria: ['artifacts/proposal/rulebook-analysis.json'],
+      rubric_or_criteria: ['artifacts/proposal/rulebook-analysis.json'],
+      literature_review: ['artifacts/research/literature-review.md', 'artifacts/proposal/research.md'],
+      research_evidence: ['artifacts/research/literature-review.md', 'artifacts/proposal/research.md'],
+      domain_context: ['artifacts/research/literature-review.md', 'artifacts/proposal/research.md'],
+      approved_idea: ['knowledge/approved-idea.md', 'artifacts/ideation/idea-candidates.md'],
+      core_concept: ['knowledge/approved-idea.md', 'artifacts/ideation/idea-candidates.md'],
+      research_questions: ['knowledge/approved-idea.md', 'artifacts/ideation/idea-candidates.md'],
+      methodology: ['artifacts/methodology/research-design.md'],
+      market_analysis: ['artifacts/market/market-analysis.md', 'artifacts/proposal/business-impact.md'],
+      proposal_or_concept: ['artifacts/proposal/proposal-draft.md', 'knowledge/approved-idea.md'],
+      target_artifact: ['artifacts/proposal/proposal-draft.md', 'artifacts/proposal/proposal/main.tex', 'artifacts/ideation/idea-candidates.md'],
+      critical_review: ['artifacts/review/critical-review.md', 'artifacts/proposal/review/rubric-audit.md'],
+    };
+    for (const inp of skill.inputs) {
+      const candidates = candidateArtifactMap[inp.name] ?? [];
+      for (const rel of candidates) {
+        try {
+          const abs = resolveProjectPath(input.project.rootPath, rel);
+          if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+            workflowInputs[inp.name] = fs.readFileSync(abs, 'utf8');
+            break;
+          }
+        } catch {
+          // Ignore invalid candidate
+        }
+      }
+    }
+
+    let searchCount = 0;
+    if (
+      skill.tools.includes('internet_search') &&
+      (manifest.permissions.external_network === 'allow' || input.approveNetwork)
+    ) {
+      try {
+        const query =
+          input.userPrompt?.trim() || `${input.project.name} ${input.project.description}`;
+        const searchRes = await this.toolRegistry.invoke<InternetSearchResponse>(
+          'internet_search',
+          { project: input.project, store: this.store, approved: true },
+          {
+            query: query.slice(0, 180),
+            mode: skill.name === 'research-intelligence' ? 'all' : 'web',
+            maxResults: 6,
+          },
+        );
+        searchCount = searchRes.results.length;
+        workflowInputs.external_search_results = formatSearchResultsForContext(searchRes);
+      } catch {
+        // Non-fatal fallback to local scoped context
+      }
+    }
+
+    const assembly = assembleContext({
+      project: input.project,
+      projectManager: this.projectManager,
+      store: this.store,
+      activeSkill: skill,
+      workflowInputs,
+    });
+
+    const provider = this.getAIProvider();
+    const completion = await provider.complete({
+      model: resolved.modelId,
+      reasoning_effort: skill.model.recommended_reasoning_effort,
+      messages: [
+        { role: 'system', content: assembly.compiledSystemPrompt },
+        {
+          role: 'user',
+          content: `[skill:${skill.name}] Execute skill "${skill.name}" for project "${input.project.slug}".${input.userPrompt ? ` Objective: ${input.userPrompt}` : ''}`,
+        },
+      ],
+    });
+
+    const outputPath = skill.outputs[0]?.path ?? `artifacts/${skill.name}.md`;
+    const staged = this.approvalManager.stageArtifactAndRequestApproval({
+      project: input.project,
+      runId: null,
+      stepId: `skill:${skill.name}`,
+      actionType: 'artifact_promote',
+      description: `Approve standalone output of "${skill.packageName}/${skill.name}" -> ${outputPath}`,
+      reason: `Skill "${skill.name}" produced output requiring approval before canonical promotion.`,
+      targetRelPath: outputPath,
+      content: completion.content,
+      mimeType: 'text/markdown',
+      requireApproval: skill.approval.before_persisting_output,
+    });
+
+    this.store.recordAuditEvent({
+      projectId: input.project.id,
+      eventType: 'skill.executed',
+      actor: 'user',
+      summary: `Executed ${skill.packageName}/${skill.name} -> ${outputPath} (${staged.promoted ? 'promoted' : 'staged'})`,
+      metadata: {
+        packageName: skill.packageName,
+        skillName: skill.name,
+        modelId: resolved.modelId,
+        searchCount,
+      },
+    });
+
+    return {
+      skillName: skill.name,
+      packageName: skill.packageName,
+      modelId: resolved.modelId,
+      outputPath,
+      promoted: staged.promoted,
+      approvalId: staged.approval?.id ?? null,
+      content: completion.content,
+      searchCount,
+    };
+  }
+
   async *streamChat(input: {
     project: ProjectRecord;
     sessionId: string;
@@ -197,7 +417,22 @@ export class ForgeOrchestrator {
     explicitModel?: string | null;
     reasoningEffort?: 'low' | 'medium' | 'high';
     signal?: AbortSignal;
-  }): AsyncIterable<CompletionEvent | { type: 'meta'; modelId: string; precedence: string }> {
+  }): AsyncIterable<
+    | CompletionEvent
+    | { type: 'meta'; modelId: string; precedence: string }
+    | {
+        type: 'skill_activated';
+        skills: Array<{ packageName: string; name: string; reason: string }>;
+      }
+    | {
+        type: 'agent_tool';
+        tool: string;
+        status: 'running' | 'completed' | 'approval_required' | 'denied';
+        query: string;
+        count?: number;
+        approvalId?: string;
+      }
+  > {
     const settings = loadGlobalSettings();
     const manifest = this.projectManager.getManifest(input.project);
     const session = this.store.getSessionById(input.sessionId, input.project.id);
@@ -220,6 +455,83 @@ export class ForgeOrchestrator {
     persistModelSelection(this.store, input.project, `session.${input.sessionId}`, resolved);
     yield { type: 'meta', modelId: resolved.modelId, precedence: resolved.sourcePrecedence };
 
+    const routed = matchSkillsForPrompt({
+      prompt: input.userMessage,
+      skillRegistry: this.skillRegistry,
+      activePackages: manifest.packages,
+    });
+    const activeSkillsList = [routed.primary, routed.secondary].filter(
+      (m): m is NonNullable<typeof m> => Boolean(m),
+    );
+    if (activeSkillsList.length > 0) {
+      yield {
+        type: 'skill_activated',
+        skills: activeSkillsList.map((m) => ({
+          packageName: m.skill.packageName,
+          name: m.skill.name,
+          reason: m.reason,
+        })),
+      };
+    }
+
+    const workflowInputs: Record<string, string> = {};
+    const searchNeed = detectAgentSearchNeed(input.userMessage, routed.primary?.skill);
+    if (searchNeed.shouldSearch) {
+      if (manifest.permissions.external_network === 'allow') {
+        yield {
+          type: 'agent_tool',
+          tool: 'internet_search',
+          status: 'running',
+          query: searchNeed.query,
+        };
+        try {
+          const searchRes = await this.toolRegistry.invoke<InternetSearchResponse>(
+            'internet_search',
+            { project: input.project, store: this.store, approved: true },
+            { query: searchNeed.query, mode: searchNeed.mode, maxResults: 6 },
+          );
+          workflowInputs.external_search_results = formatSearchResultsForContext(searchRes);
+          yield {
+            type: 'agent_tool',
+            tool: 'internet_search',
+            status: 'completed',
+            query: searchNeed.query,
+            count: searchRes.results.length,
+          };
+        } catch (err) {
+          workflowInputs.network_policy_note = `Internet search failed (${sanitizeErrorMessage(err)}). Mark unverified facts with [NEEDS VERIFICATION].`;
+        }
+      } else if (manifest.permissions.external_network === 'approval') {
+        const approval = this.approvalManager.requestGateApproval({
+          project: input.project,
+          runId: 'chat_agent',
+          stepId: 'internet_search',
+          actionType: 'network_search',
+          description: `Allow live internet search: "${searchNeed.query}"`,
+          reason: searchNeed.reason,
+          targetPath: `internet://${searchNeed.mode}?q=${encodeURIComponent(searchNeed.query)}`,
+          preview: `Mode: ${searchNeed.mode}\nQuery: ${searchNeed.query}\nNote: Run /approve <id> or \`forge permission external_network allow\` for automatic agent search.`,
+        });
+        yield {
+          type: 'agent_tool',
+          tool: 'internet_search',
+          status: 'approval_required',
+          query: searchNeed.query,
+          approvalId: approval.id,
+        };
+        workflowInputs.network_policy_note = `Live internet search requires user approval (approval ID: ${approval.id}). Inform the user they can run \`/approve ${approval.id}\` or \`forge permission external_network allow\` (or \`/search ${searchNeed.query}\`) to fetch live results. Do NOT fabricate URLs or live stats.`;
+      } else {
+        yield {
+          type: 'agent_tool',
+          tool: 'internet_search',
+          status: 'denied',
+          query: searchNeed.query,
+        };
+        workflowInputs.network_policy_note =
+          'External network access is set to DENY in forge.yaml. Work strictly from local project context and mark any unverified facts with [NEEDS VERIFICATION].';
+      }
+    }
+
     this.store.appendMessage({
       sessionId: input.sessionId,
       projectId: input.project.id,
@@ -233,6 +545,10 @@ export class ForgeOrchestrator {
       projectManager: this.projectManager,
       store: this.store,
       sessionId: input.sessionId,
+      activeSkill: routed.primary?.skill ?? null,
+      secondarySkill: routed.secondary?.skill ?? null,
+      availableSkills: this.skillRegistry.listAllSkills(),
+      workflowInputs,
     });
 
     const history = this.store.listMessages(input.sessionId, input.project.id, 16);
@@ -250,7 +566,7 @@ export class ForgeOrchestrator {
     for await (const ev of provider.stream({
       model: resolved.modelId,
       messages,
-      reasoning_effort: input.reasoningEffort,
+      reasoning_effort: input.reasoningEffort ?? routed.primary?.skill.model.recommended_reasoning_effort,
       signal: input.signal,
     })) {
       if (ev.type === 'delta') {

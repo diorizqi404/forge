@@ -1,15 +1,10 @@
 name: proposal
-version: "1.0.0"
-description: End-to-end hackathon and technical proposal engineering package with rubric analysis, ideation, approval gates, modular LaTeX authoring, and judge audit.
+version: "1.1.0"
+description: Modular Indonesian & competition LaTeX proposal engineering package composing shared engineering skills with rulebook analysis, technical architecture, modular LaTeX authoring, and PDF/DOCX export.
 skills:
   - rulebook-analysis
-  - research
-  - ideation
-  - idea-evaluation
   - technical-architecture
-  - business-impact
   - proposal-writer
-  - judge-audit
 workflows:
   - standard-proposal
 templates:

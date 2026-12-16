@@ -3,6 +3,7 @@ import { runProposalQualityChecks } from '../proposal/quality-check.ts';
 import { RulebookAnalysisOutputSchema } from '../schemas.ts';
 import { resolveProjectPath } from '../security/paths.ts';
 import { sanitizeErrorMessage } from '../security/redact.ts';
+import { formatSearchResultsForContext } from '../tools/internet.ts';
 import type { ProjectRecord } from '../types.ts';
 import fs from 'node:fs';
 
@@ -75,10 +76,11 @@ export async function dispatchCommand(input: {
               '  /help                     Show available slash and forge CLI commands',
               '  /status                   Inspect active project, model, workflow, and approvals',
               '  /model [id]               Show available models or select a manual model ID',
-              '  /skills                   List validated skill packages and workflow steps',
+              '  /skills                   List validated skill packages and workflow definitions',
+              '  /search [--scholarly|--web] <query>  Live internet & scholarly source lookup',
               '  /context                  Inspect the 6-layer scoped context stack',
-              '  /workflow                 Show latest proposal workflow run steps',
-              '  /approve [id]             Approve pending gate or staged artifact',
+              '  /workflow                 Show latest workflow run steps',
+              '  /approve [id]             Approve pending gate, search, or staged artifact',
               '  /reject [id] [reason]     Reject pending gate without mutating canonical files',
               '  /clear                    Clear terminal scrollback',
               '  /exit                     Exit interactive session',
@@ -87,6 +89,11 @@ export async function dispatchCommand(input: {
               '  forge new <slug>          Create isolated workspace under ~/forge-workspaces/',
               '  forge open <slug>         Switch active project workspace',
               '  forge list                List all isolated projects',
+              '  forge skill list          List all skill packages and triggers',
+              '  forge skill run <skill> [objective]  Run any engineering/proposal skill standalone',
+              '  forge workflow list|run <pkg/wf>|status|resume',
+              '  forge search [--scholarly|--web] <query>',
+              '  forge permission <file_write|shell_execute|external_network> <allow|approval|deny>',
               '  forge context add <path>  Ingest PDF/MD/TXT rulebook or brief',
               '  forge context inspect     Inspect exact prompt context layers',
               '  forge proposal init|run|status|resume|review|export',
@@ -112,12 +119,50 @@ export async function dispatchCommand(input: {
           for (const pkg of pkgs) {
             lines.push(`  • ${pkg.manifest.name} v${pkg.manifest.version} — ${pkg.manifest.description}`);
             for (const skill of pkg.skills.values()) {
+              const triggerPreview = skill.triggers?.length
+                ? ` | triggers: [${skill.triggers.slice(0, 3).join(', ')}]`
+                : '';
               lines.push(
-                `      - ${skill.name} (v${skill.version}) | hints: [${skill.model.capability_hints.join(', ')}] | approval_write: ${skill.approval.before_persisting_output}`,
+                `      - ${pkg.manifest.name}/${skill.name} (v${skill.version}) | hints: [${skill.model.capability_hints.join(', ')}] | approval_write: ${skill.approval.before_persisting_output}${triggerPreview}`,
+              );
+            }
+            if (pkg.workflows.size > 0) {
+              lines.push(
+                `      Workflows: ${[...pkg.workflows.values()].map((w) => `${pkg.manifest.name}/${w.name} (${w.steps.length} steps)`).join(', ')}`,
               );
             }
           }
           return { ok: true, output: lines.join('\n'), activeProjectSlug: activeProject?.slug ?? null };
+        }
+
+        case '/search': {
+          if (!activeProject) {
+            return { ok: false, output: 'No active project. Run `forge open <slug>` first.', activeProjectSlug: null };
+          }
+          const parsedSearch = parseSearchArgs(tokens.slice(1));
+          if (!parsedSearch.query) {
+            return {
+              ok: false,
+              output: 'Usage: /search [--scholarly|--web] <query>',
+              activeProjectSlug: activeProject.slug,
+            };
+          }
+          const searchRes = await input.orchestrator.runInternetSearch({
+            project: activeProject,
+            query: parsedSearch.query,
+            mode: parsedSearch.mode,
+            explicitUserTrigger: true,
+          });
+          return {
+            ok: true,
+            activeProjectSlug: activeProject.slug,
+            action: 'refresh',
+            output: [
+              `Search completed (${searchRes.results.length} results, mode: ${searchRes.mode}). Saved to artifacts/research/last-search.md.`,
+              '',
+              formatSearchResultsForContext(searchRes),
+            ].join('\n'),
+          };
         }
 
         case '/model': {
@@ -177,7 +222,7 @@ export async function dispatchCommand(input: {
         case '/workflow':
           return dispatchCommand({
             orchestrator: input.orchestrator,
-            rawLine: 'forge proposal status',
+            rawLine: 'forge workflow status',
             activeProjectSlug: activeProject?.slug ?? null,
             activeSessionId: input.activeSessionId,
           });
@@ -191,6 +236,44 @@ export async function dispatchCommand(input: {
           if (!targetId) {
             return { ok: true, output: 'No pending approvals for this project.', activeProjectSlug: activeProject.slug };
           }
+
+          const existingApproval = input.orchestrator.store.getApprovalById(targetId, activeProject.id);
+          if (existingApproval?.actionType === 'network_search' && existingApproval.status === 'pending') {
+            input.orchestrator.approvalManager.approve(activeProject, targetId, {
+              rationale: 'Approved live internet search via terminal',
+            });
+            let mode: 'all' | 'web' | 'scholarly' = 'all';
+            let query = existingApproval.description;
+            try {
+              const parsedUrl = new URL(existingApproval.targetPath);
+              if (parsedUrl.hostname === 'web' || parsedUrl.hostname === 'scholarly' || parsedUrl.hostname === 'all') {
+                mode = parsedUrl.hostname;
+              }
+              const qParam = parsedUrl.searchParams.get('q');
+              if (qParam) {
+                query = qParam;
+              }
+            } catch {
+              // Fallback to description
+            }
+            const searchRes = await input.orchestrator.runInternetSearch({
+              project: activeProject,
+              query,
+              mode,
+              explicitUserTrigger: true,
+            });
+            return {
+              ok: true,
+              activeProjectSlug: activeProject.slug,
+              action: 'refresh',
+              output: [
+                `APPROVED ${targetId}. Live internet search executed (${searchRes.results.length} results) and saved to artifacts/research/last-search.md.`,
+                '',
+                formatSearchResultsForContext(searchRes),
+              ].join('\n'),
+            };
+          }
+
           const state = await input.orchestrator.workflowEngine.resolveApprovalAndContinue({
             project: activeProject,
             approvalId: targetId,
@@ -206,7 +289,9 @@ export async function dispatchCommand(input: {
               `APPROVED ${targetId}.`,
               state
                 ? `Workflow "${state.run.workflowName}" (${state.run.id}) is now ${state.run.status.toUpperCase()}.`
-                : 'Approval applied.',
+                : existingApproval?.targetPath
+                  ? `Artifact promoted -> ${existingApproval.targetPath}`
+                  : 'Approval applied.',
             ].join('\n'),
           };
         }
@@ -331,13 +416,24 @@ export async function dispatchCommand(input: {
       return { ok: true, output: lines.join('\n'), activeProjectSlug: activeProject?.slug ?? null };
     }
 
-    if (sub === 'skills') {
+    if (sub === 'skills' || (sub === 'skill' && sub2 === 'list')) {
       return dispatchCommand({
         orchestrator: input.orchestrator,
         rawLine: '/skills',
         activeProjectSlug: activeProject?.slug ?? null,
         activeSessionId: input.activeSessionId,
       });
+    }
+
+    if (sub === 'workflow' && sub2 === 'list') {
+      const pkgs = input.orchestrator.skillRegistry.listPackages();
+      const lines: string[] = ['Available Workflows:'];
+      for (const pkg of pkgs) {
+        for (const wf of pkg.workflows.values()) {
+          lines.push(`  • ${pkg.manifest.name}/${wf.name} (v${wf.version}, ${wf.steps.length} steps) — ${wf.description}`);
+        }
+      }
+      return { ok: true, output: lines.join('\n'), activeProjectSlug: activeProject?.slug ?? null };
     }
 
     if (sub === 'model') {
@@ -447,6 +543,154 @@ export async function dispatchCommand(input: {
       return { ok: false, output: 'Usage: forge context <add <path> | inspect>', activeProjectSlug: activeProject.slug };
     }
 
+    if (sub === 'search') {
+      const argStr = tokens.slice(2).map((t) => (/\s/.test(t) ? `"${t}"` : t)).join(' ');
+      return dispatchCommand({
+        orchestrator: input.orchestrator,
+        rawLine: `/search ${argStr}`.trim(),
+        activeProjectSlug: activeProject.slug,
+        activeSessionId: input.activeSessionId,
+      });
+    }
+
+    if (sub === 'permission') {
+      const key = tokens[2] as 'file_write' | 'shell_execute' | 'external_network' | undefined;
+      const mode = tokens[3] as 'allow' | 'approval' | 'deny' | undefined;
+      const validKeys = ['file_write', 'shell_execute', 'external_network'];
+      const validModes = ['allow', 'approval', 'deny'];
+      if (!key || !mode || !validKeys.includes(key) || !validModes.includes(mode)) {
+        return {
+          ok: false,
+          activeProjectSlug: activeProject.slug,
+          output: 'Usage: forge permission <file_write|shell_execute|external_network> <allow|approval|deny>',
+        };
+      }
+      input.orchestrator.setProjectPermission(activeProject, key, mode);
+      return {
+        ok: true,
+        activeProjectSlug: activeProject.slug,
+        action: 'refresh',
+        output: `Updated permission "${key}" -> "${mode}" in ${activeProject.slug}/forge.yaml.`,
+      };
+    }
+
+    if (sub === 'skill') {
+      if (sub2 === 'run') {
+        const skillRef = tokens[3];
+        if (!skillRef) {
+          return {
+            ok: false,
+            activeProjectSlug: activeProject.slug,
+            output: 'Usage: forge skill run <skill-or-pkg/skill> [objective...]',
+          };
+        }
+        const objective = tokens.slice(4).join(' ').trim();
+        const res = await input.orchestrator.runSkillStandalone({
+          project: activeProject,
+          skillRef,
+          userPrompt: objective || undefined,
+        });
+        const lines = [
+          `Executed ${res.packageName}/${res.skillName} (model: ${res.modelId}${res.searchCount > 0 ? `, live searches: ${res.searchCount}` : ''})`,
+          res.promoted
+            ? `Saved artifact -> ${res.outputPath}`
+            : `Staged artifact -> ${res.outputPath} (Approval required: \`/approve ${res.approvalId}\`)`,
+          '',
+          res.content.slice(0, 1600) + (res.content.length > 1600 ? '\n... (full output saved to workspace)' : ''),
+        ];
+        return {
+          ok: true,
+          activeProjectSlug: activeProject.slug,
+          action: 'refresh',
+          output: lines.join('\n'),
+        };
+      }
+      return {
+        ok: false,
+        activeProjectSlug: activeProject.slug,
+        output: 'Usage: forge skill <list | run <skill> [objective...]>',
+      };
+    }
+
+    if (sub === 'workflow') {
+      const wfAction = sub2 ?? 'status';
+      if (wfAction === 'status') {
+        const state = input.orchestrator.workflowEngine.getRunState(activeProject);
+        if (!state) {
+          return {
+            ok: true,
+            activeProjectSlug: activeProject.slug,
+            output:
+              'No workflow run initialized. Run `forge proposal run` or `forge workflow run engineering/full-innovation-proposal`.',
+          };
+        }
+        return { ok: true, output: formatWorkflowState(state), activeProjectSlug: activeProject.slug };
+      }
+
+      if (wfAction === 'run') {
+        const wfRef = tokens[3] ?? 'engineering/full-innovation-proposal';
+        const wfDef = input.orchestrator.skillRegistry.getWorkflow('engineering', wfRef);
+        if (!wfDef) {
+          return {
+            ok: false,
+            activeProjectSlug: activeProject.slug,
+            output: `Workflow "${wfRef}" not found. Run \`forge workflow list\` to inspect available workflows.`,
+          };
+        }
+        const init = input.orchestrator.workflowEngine.initRun({
+          project: activeProject,
+          packageName: wfDef.packageName,
+          workflowName: wfDef.name,
+          globalSettings: input.orchestrator.getGlobalSettings(),
+        });
+        const next = await input.orchestrator.workflowEngine.runUntilBlocked({
+          project: activeProject,
+          runId: init.run.id,
+          packageName: wfDef.packageName,
+          workflowName: wfDef.name,
+          aiProvider: input.orchestrator.getAIProvider(),
+          globalSettings: input.orchestrator.getGlobalSettings(),
+        });
+        return {
+          ok: true,
+          activeProjectSlug: activeProject.slug,
+          action: 'refresh',
+          output: formatWorkflowState(next),
+        };
+      }
+
+      if (wfAction === 'resume') {
+        const state = input.orchestrator.workflowEngine.getRunState(activeProject);
+        if (!state) {
+          return {
+            ok: false,
+            activeProjectSlug: activeProject.slug,
+            output: 'No workflow run to resume.',
+          };
+        }
+        const next = await input.orchestrator.workflowEngine.runUntilBlocked({
+          project: activeProject,
+          runId: state.run.id,
+          packageName: state.run.packageName || 'proposal',
+          workflowName: state.run.workflowName,
+          aiProvider: input.orchestrator.getAIProvider(),
+          globalSettings: input.orchestrator.getGlobalSettings(),
+        });
+        return {
+          ok: true,
+          activeProjectSlug: activeProject.slug,
+          action: 'refresh',
+          output: formatWorkflowState(next),
+        };
+      }
+
+      return {
+        ok: false,
+        activeProjectSlug: activeProject.slug,
+        output: 'Usage: forge workflow <list | status | run <pkg/workflow> | resume>',
+      };
+    }
+
     if (sub === 'proposal') {
       const action = sub2 ?? 'status';
       if (action === 'init') {
@@ -477,8 +721,8 @@ export async function dispatchCommand(input: {
         const next = await input.orchestrator.workflowEngine.runUntilBlocked({
           project: activeProject,
           runId: state.run.id,
-          packageName: 'proposal',
-          workflowName: 'standard-proposal',
+          packageName: state.run.packageName || 'proposal',
+          workflowName: state.run.workflowName,
           aiProvider: input.orchestrator.getAIProvider(),
           globalSettings: input.orchestrator.getGlobalSettings(),
         });
@@ -498,8 +742,8 @@ export async function dispatchCommand(input: {
         const next = await input.orchestrator.workflowEngine.runUntilBlocked({
           project: activeProject,
           runId: state.run.id,
-          packageName: 'proposal',
-          workflowName: 'standard-proposal',
+          packageName: state.run.packageName || 'proposal',
+          workflowName: state.run.workflowName,
           aiProvider: input.orchestrator.getAIProvider(),
           globalSettings: input.orchestrator.getGlobalSettings(),
         });
@@ -517,18 +761,20 @@ export async function dispatchCommand(input: {
         if (!state || !stepId) {
           return { ok: false, output: 'Usage: forge proposal rerun <step_id>', activeProjectSlug: activeProject.slug };
         }
+        const pkgName = state.run.packageName || 'proposal';
+        const wfName = state.run.workflowName || 'standard-proposal';
         const rerun = input.orchestrator.workflowEngine.rerunStepAndInvalidateDownstream(
           activeProject,
           state.run.id,
-          'proposal',
-          'standard-proposal',
+          pkgName,
+          wfName,
           stepId,
         );
         const next = await input.orchestrator.workflowEngine.runUntilBlocked({
           project: activeProject,
           runId: state.run.id,
-          packageName: 'proposal',
-          workflowName: 'standard-proposal',
+          packageName: pkgName,
+          workflowName: wfName,
           aiProvider: input.orchestrator.getAIProvider(),
           globalSettings: input.orchestrator.getGlobalSettings(),
         });
@@ -598,9 +844,24 @@ export async function dispatchCommand(input: {
   }
 }
 
+function parseSearchArgs(args: string[]): { mode: 'all' | 'web' | 'scholarly'; query: string } {
+  let mode: 'all' | 'web' | 'scholarly' = 'all';
+  const queryParts: string[] = [];
+  for (const token of args) {
+    if (token === '--scholarly') {
+      mode = 'scholarly';
+    } else if (token === '--web') {
+      mode = 'web';
+    } else {
+      queryParts.push(token);
+    }
+  }
+  return { mode, query: queryParts.join(' ').trim() };
+}
+
 function formatWorkflowState(state: NonNullable<ReturnType<ForgeOrchestrator['workflowEngine']['getRunState']>>): string {
   const lines = [
-    `Workflow Run: ${state.run.workflowName} (${state.run.id}) · Status: ${state.run.status.toUpperCase()} · Model: ${state.run.selectedModel ?? 'unset'}`,
+    `Workflow Run: ${state.run.packageName}/${state.run.workflowName} (${state.run.id}) · Status: ${state.run.status.toUpperCase()} · Model: ${state.run.selectedModel ?? 'unset'}`,
     ...state.steps.map(
       (s, i) =>
         `  ${String(i + 1).padStart(2, '0')}. [${s.status.toUpperCase().padEnd(17)}] ${s.stepId.padEnd(23)} ${s.name}${s.errorMessage ? ` — ${s.errorMessage}` : ''}`,

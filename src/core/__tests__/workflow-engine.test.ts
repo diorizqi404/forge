@@ -128,7 +128,7 @@ test('workflow engine supports pause/resume, step retry preserving attempts, rej
       assert.equal(rejectedState?.run.status, 'cancelled');
       assert.equal(fs.existsSync(path.join(proj.rootPath, 'knowledge/approved-idea.md')), false);
 
-      // 4. Rerun `ideation` -> invalidates ONLY downstream (`idea_evaluation`, `idea_approval`, ...), keeping `rulebook_analysis` and `research` succeeded!
+      // 4. Rerun `ideation` -> invalidates ONLY downstream (`idea_approval`, `technical_architecture`, ...), keeping `rulebook_analysis` and `research` succeeded!
       const rerunRes = orch.workflowEngine.rerunStepAndInvalidateDownstream(
         proj,
         init.run.id,
@@ -136,8 +136,8 @@ test('workflow engine supports pause/resume, step retry preserving attempts, rej
         'standard-proposal',
         'ideation',
       );
-      assert.ok(rerunRes.invalidatedSteps.includes('idea_evaluation'));
       assert.ok(rerunRes.invalidatedSteps.includes('idea_approval'));
+      assert.ok(rerunRes.invalidatedSteps.includes('technical_architecture'));
       assert.equal(rerunRes.invalidatedSteps.includes('research'), false);
       assert.equal(
         rerunRes.state.steps.find((s) => s.stepId === 'research')?.status,

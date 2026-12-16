@@ -19,6 +19,7 @@ const AUTOCOMPLETE_COMMANDS = [
   '/status',
   '/model',
   '/skills',
+  '/search ',
   '/context',
   '/workflow',
   '/approve',
@@ -28,6 +29,12 @@ const AUTOCOMPLETE_COMMANDS = [
   'forge open ',
   'forge list',
   'forge status',
+  'forge skill list',
+  'forge skill run ',
+  'forge workflow list',
+  'forge workflow run engineering/full-innovation-proposal',
+  'forge search ',
+  'forge permission external_network allow',
   'forge context inspect',
   'forge proposal init',
   'forge proposal run',
@@ -141,7 +148,13 @@ export function TerminalView({
     setIsStreaming(true);
 
     const streamId = `asst-${Date.now()}`;
-    onAppendEntries([{ id: streamId, kind: 'assistant', text: '' }]);
+    let streamCreated = false;
+    const ensureStreamEntry = () => {
+      if (!streamCreated) {
+        streamCreated = true;
+        onAppendEntries([{ id: streamId, kind: 'assistant', text: '' }]);
+      }
+    };
 
     let accumulated = '';
     try {
@@ -178,8 +191,34 @@ export function TerminalView({
               text?: string;
               error?: string;
               modelId?: string;
+              skills?: Array<{ packageName: string; name: string; reason: string }>;
+              tool?: string;
+              status?: string;
+              query?: string;
+              count?: number;
+              approvalId?: string;
             };
-            if (payload.type === 'delta' && payload.text) {
+            if (payload.type === 'skill_activated' && payload.skills?.length) {
+              const desc = payload.skills.map((s) => `${s.packageName}/${s.name} (${s.reason})`).join(', ');
+              onAppendEntries([
+                { id: `skill-${Date.now()}-${Math.random()}`, kind: 'meta', text: `[Auto Skill] ${desc}` },
+              ]);
+            } else if (payload.type === 'agent_tool' && payload.tool) {
+              const statusText =
+                payload.status === 'completed'
+                  ? `completed (${payload.count ?? 0} results)`
+                  : payload.status === 'approval_required'
+                    ? `approval required (id: ${payload.approvalId})`
+                    : payload.status ?? 'running';
+              onAppendEntries([
+                {
+                  id: `tool-${Date.now()}-${Math.random()}`,
+                  kind: 'meta',
+                  text: `[Agent Tool] ${payload.tool} · ${statusText} · query: "${payload.query ?? ''}"`,
+                },
+              ]);
+            } else if (payload.type === 'delta' && payload.text) {
+              ensureStreamEntry();
               accumulated += payload.text;
               onUpdateEntryText(streamId, accumulated);
             } else if (payload.type === 'error' && payload.error) {
@@ -195,6 +234,7 @@ export function TerminalView({
 
       await onRefreshProject(slug);
     } catch (err) {
+      ensureStreamEntry();
       if ((err as Error).name === 'AbortError') {
         onUpdateEntryText(streamId, `${accumulated}\n[Cancelled by user (Ctrl+C)]`);
       } else {
@@ -433,6 +473,17 @@ export function TerminalView({
                   >
                     {entry.text}
                   </pre>
+                );
+              }
+
+              if (entry.kind === 'meta') {
+                return (
+                  <div
+                    key={entry.id}
+                    className="text-amber-300/90 text-[11px] font-mono border-l-2 border-amber-500/50 pl-2.5 py-0.5"
+                  >
+                    {entry.text}
+                  </div>
                 );
               }
 

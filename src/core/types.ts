@@ -117,6 +117,8 @@ export interface SkillManifest {
   version: string;
   description: string;
   instructions: string;
+  triggers?: string[];
+  attribution?: string;
   inputs: SkillInputDef[];
   outputs: SkillOutputDef[];
   model: {
@@ -128,6 +130,7 @@ export interface SkillManifest {
   permissions: {
     file_write: PermissionMode;
     shell_execute: PermissionMode;
+    external_network?: PermissionMode;
   };
   approval: {
     before_execution: boolean;
@@ -168,6 +171,7 @@ export interface WorkflowDefinition {
 export interface WorkflowRunRecord {
   id: string;
   projectId: string;
+  packageName: string;
   workflowName: string;
   workflowVersion: string;
   status: WorkflowRunStatus;
@@ -231,7 +235,13 @@ export interface ApprovalRecord {
   projectId: string;
   runId: string | null;
   stepId: string | null;
-  actionType: 'artifact_promote' | 'knowledge_promote' | 'shell_execute' | 'workflow_gate' | 'file_overwrite';
+  actionType:
+    | 'artifact_promote'
+    | 'knowledge_promote'
+    | 'shell_execute'
+    | 'workflow_gate'
+    | 'file_overwrite'
+    | 'network_search';
   description: string;
   reason: string;
   targetPath: string;

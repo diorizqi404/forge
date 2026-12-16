@@ -1,0 +1,47 @@
+name: pitch-presentation-engineering
+version: "1.0.0"
+description: Design persuasive pitch decks, slide-by-slide visual blueprints, timed speaker notes, and adversarial Q&A preparation grounded in proposal and critical-review evidence.
+triggers:
+  - pitch
+  - pitch deck
+  - presentasi
+  - slide
+  - deck
+  - q&a
+  - tanya jawab
+  - speaker notes
+  - demo day
+attribution: Adapted from lionelsimai/claude-skills-collection and OneWave-AI/claude-skills pitch-deck-reviewer (MIT) for FORGE.
+inputs:
+  - name: proposal_or_concept
+    type: markdown
+    required: true
+    description: Proposal draft, approved idea, or product narrative
+  - name: market_analysis
+    type: markdown
+    required: false
+    description: Market sizing, competition, and sustainability metrics
+  - name: critical_review
+    type: markdown
+    required: false
+    description: Weaknesses/risks to preempt in slides and Q&A
+outputs:
+  - name: pitch_deck
+    type: markdown
+    path: artifacts/pitch/pitch-deck.md
+    description: Slide-by-slide deck blueprint, speaker notes, and Q&A preparation bank
+model:
+  capability_hints:
+    - reasoning
+    - writing
+  user_selectable: true
+  recommended_reasoning_effort: medium
+tools:
+  - project_file_read
+permissions:
+  file_write: approval
+  shell_execute: deny
+  external_network: deny
+approval:
+  before_execution: false
+  before_persisting_output: false

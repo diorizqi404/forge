@@ -74,7 +74,7 @@ export class ProjectManager {
         description: input.description?.trim() || 'Forge integrated engineering project workspace',
         created_at: createdDate,
       },
-      packages: input.packages?.length ? input.packages : ['proposal'],
+      packages: input.packages?.length ? input.packages : ['engineering', 'proposal'],
       models: {
         default: input.defaultModel ?? null,
         overrides: {},

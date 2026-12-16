@@ -1,11 +1,11 @@
 name: standard-proposal
-version: "1.0.0"
-description: Deterministic 8-skill proposal engineering workflow with human-in-the-loop approval gates and modular LaTeX/PDF/DOCX export.
+version: "1.1.0"
+description: Deterministic proposal engineering workflow composing shared engineering skills with modular LaTeX authoring, human approval gates, and PDF/DOCX export.
 steps:
   - id: rulebook_analysis
-    name: Rulebook Analysis
+    name: Rulebook & Template Analysis
     type: skill
-    skill: rulebook-analysis
+    skill: proposal/rulebook-analysis
     depends_on: []
     inputs:
       rulebook: context/rulebook
@@ -16,51 +16,39 @@ steps:
     approval_required: false
 
   - id: research
-    name: Domain & Problem Research
+    name: Research Intelligence & Literature Synthesis
     type: skill
-    skill: research
+    skill: engineering/research-intelligence
     depends_on:
       - rulebook_analysis
     inputs:
-      rulebook_analysis: artifacts/proposal/rulebook-analysis.md
-      brief: context/brief
+      rulebook_or_scope: artifacts/proposal/rulebook-analysis.md
+      topic_brief: context/brief
     outputs:
       - artifacts/proposal/research.md
     approval_required: false
 
   - id: ideation
-    name: Concept Ideation
+    name: Strategic Ideation & Evaluation
     type: skill
-    skill: ideation
+    skill: engineering/strategic-ideation
     depends_on:
       - research
     inputs:
-      rulebook_analysis: artifacts/proposal/rulebook-analysis.md
-      research: artifacts/proposal/research.md
+      problem_brief: context/brief
+      literature_review: artifacts/proposal/research.md
+      evaluation_criteria: artifacts/proposal/rulebook-analysis.json
     outputs:
       - artifacts/proposal/ideation.md
-    approval_required: false
-
-  - id: idea_evaluation
-    name: Rubric Idea Evaluation
-    type: skill
-    skill: idea-evaluation
-    depends_on:
-      - ideation
-    inputs:
-      rulebook_analysis: artifacts/proposal/rulebook-analysis.json
-      ideation: artifacts/proposal/ideation.md
-    outputs:
-      - artifacts/proposal/idea-evaluation.md
     approval_required: false
 
   - id: idea_approval
     name: Human Idea Approval Gate
     type: approval_gate
     depends_on:
-      - idea_evaluation
+      - ideation
     inputs:
-      idea_evaluation: artifacts/proposal/idea-evaluation.md
+      ideation: artifacts/proposal/ideation.md
     outputs:
       - knowledge/approved-idea.md
     approval_required: true
@@ -68,7 +56,7 @@ steps:
   - id: technical_architecture
     name: Technical Architecture
     type: skill
-    skill: technical-architecture
+    skill: proposal/technical-architecture
     depends_on:
       - idea_approval
     inputs:
@@ -79,15 +67,15 @@ steps:
     approval_required: false
 
   - id: business_impact
-    name: Business & Impact Analysis
+    name: Market & Business Intelligence
     type: skill
-    skill: business-impact
+    skill: engineering/market-business-intelligence
     depends_on:
       - idea_approval
     inputs:
       approved_idea: knowledge/approved-idea.md
-      research: artifacts/proposal/research.md
-      rulebook_analysis: artifacts/proposal/rulebook-analysis.md
+      research_evidence: artifacts/proposal/research.md
+      target_segment: artifacts/proposal/rulebook-analysis.md
     outputs:
       - artifacts/proposal/business-impact.md
     approval_required: false
@@ -95,7 +83,7 @@ steps:
   - id: proposal_writer
     name: Modular LaTeX Proposal Writer
     type: skill
-    skill: proposal-writer
+    skill: proposal/proposal-writer
     depends_on:
       - technical_architecture
       - business_impact
@@ -112,14 +100,14 @@ steps:
     approval_required: false
 
   - id: judge_audit
-    name: Rubric Judge Audit
+    name: Critical Reviewer & Quality Audit
     type: skill
-    skill: judge-audit
+    skill: engineering/critical-reviewer
     depends_on:
       - proposal_writer
     inputs:
-      rulebook_analysis: artifacts/proposal/rulebook-analysis.json
-      proposal_main: artifacts/proposal/proposal/main.tex
+      target_artifact: artifacts/proposal/proposal/main.tex
+      rubric_or_criteria: artifacts/proposal/rulebook-analysis.json
     outputs:
       - artifacts/proposal/review/rubric-audit.md
       - artifacts/proposal/review/revision-log.md

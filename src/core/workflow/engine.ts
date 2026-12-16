@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { formatSearchResultsForContext, type InternetSearchResponse } from '../tools/internet.ts';
 import type { AIProvider } from '../ai/provider.ts';
 import { persistModelSelection, resolveModelSelection } from '../ai/model-resolver.ts';
 import type { ApprovalManager } from '../approval/approval-manager.ts';
@@ -297,6 +298,7 @@ export class WorkflowEngine {
         const skill = this.skillRegistry.getSkill(input.packageName, stepDef.skill!)!;
         const result = await this.executeSkillStep({
           project: input.project,
+          packageName: skill.packageName,
           runId: run.id,
           stepDef,
           skillName: skill.name,
@@ -413,8 +415,9 @@ export class WorkflowEngine {
     if (!run) {
       return null;
     }
+    const runPackageName = run.packageName || input.project.activePackages[0] || 'proposal';
     const step = this.store.getWorkflowStep(run.id, input.project.id, decided.stepId);
-    const definition = this.skillRegistry.getWorkflow(input.project.activePackages[0] ?? 'proposal', run.workflowName);
+    const definition = this.skillRegistry.getWorkflow(runPackageName, run.workflowName);
     const stepDef = definition?.steps.find((s) => s.id === decided.stepId);
 
     if (stepDef?.type === 'tool' && stepDef.tool) {
@@ -443,7 +446,7 @@ export class WorkflowEngine {
     return this.runUntilBlocked({
       project: input.project,
       runId: run.id,
-      packageName: input.project.activePackages[0] ?? 'proposal',
+      packageName: runPackageName,
       workflowName: run.workflowName,
       aiProvider: input.aiProvider,
       globalSettings: input.globalSettings,
@@ -548,6 +551,7 @@ export class WorkflowEngine {
 
   private async executeSkillStep(input: {
     project: ProjectRecord;
+    packageName: string;
     runId: string;
     stepDef: WorkflowStepDef;
     skillName: string;
@@ -561,7 +565,11 @@ export class WorkflowEngine {
     primaryContent: string;
   }> {
     const { project, stepDef, skillName } = input;
-    const skill = this.skillRegistry.getSkill(project.activePackages[0] ?? 'proposal', skillName)!;
+    const skill = this.skillRegistry.getSkill(
+      input.packageName,
+      stepDef.skill ?? skillName,
+    )!;
+    const manifest = this.projectManager.getManifest(project);
 
     const workflowInputs: Record<string, string> = {};
     for (const [key, rel] of Object.entries(stepDef.inputs)) {
@@ -585,6 +593,35 @@ export class WorkflowEngine {
         }
       } catch {
         // Ignore missing optional input
+      }
+    }
+
+    // If skill supports internet_search and project explicitly allows external_network, enrich with live evidence
+    if (
+      skill.tools.includes('internet_search') &&
+      manifest.permissions.external_network === 'allow' &&
+      input.aiProvider.name !== 'test-adapter'
+    ) {
+      try {
+        const searchQuery = `${project.name} ${project.description}`.trim().slice(0, 140);
+        const searchRes = await this.toolRegistry.invoke<InternetSearchResponse>(
+          'internet_search',
+          {
+            project,
+            store: this.store,
+            runId: input.runId,
+            stepId: stepDef.id,
+            approved: true,
+          },
+          {
+            query: searchQuery,
+            mode: skillName === 'research-intelligence' ? 'all' : 'web',
+            maxResults: 6,
+          },
+        );
+        workflowInputs.external_search_results = formatSearchResultsForContext(searchRes);
+      } catch {
+        // Non-fatal: workflow proceeds with scoped local evidence
       }
     }
 
@@ -741,7 +778,7 @@ export class WorkflowEngine {
       };
     }
 
-    if (skillName === 'judge-audit') {
+    if (skillName === 'judge-audit' || (skillName === 'critical-reviewer' && stepDef.id === 'judge_audit')) {
       const rbAbs = resolveProjectPath(project.rootPath, 'artifacts/proposal/rulebook-analysis.json');
       const rbParsed = fs.existsSync(rbAbs)
         ? RulebookAnalysisOutputSchema.parse(JSON.parse(fs.readFileSync(rbAbs, 'utf8')))
@@ -757,7 +794,7 @@ export class WorkflowEngine {
       const revLog = [
         '# Revision Log',
         '',
-        `- ${new Date().toISOString()} — Judge Audit completed with model \`${input.modelId}\`. Quality checks: ${qc.passed ? 'PASSED' : 'NEEDS REVISION'}.`,
+        `- ${new Date().toISOString()} — Critical Review & Quality Audit completed with model \`${input.modelId}\`. Quality checks: ${qc.passed ? 'PASSED' : 'NEEDS REVISION'}.`,
       ].join('\n');
 
       for (const item of [
@@ -786,7 +823,7 @@ export class WorkflowEngine {
       };
     }
 
-    const primaryOut = skill.outputs[0]?.path ?? stepDef.outputs[0] ?? `artifacts/proposal/${skillName}.md`;
+    const primaryOut = stepDef.outputs[0] ?? skill.outputs[0]?.path ?? `artifacts/proposal/${skillName}.md`;
     if (!skill.approval.before_persisting_output) {
       const abs = resolveProjectPath(project.rootPath, primaryOut);
       fs.mkdirSync(path.dirname(abs), { recursive: true });

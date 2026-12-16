@@ -1,0 +1,122 @@
+name: full-innovation-proposal
+version: "1.0.0"
+description: End-to-end engineering workflow composing research intelligence, strategic ideation, methodology, market intelligence, copywriting, Indonesian proposal engineering, critical review, and pitch deck preparation with human approval gates.
+steps:
+  - id: research_intelligence
+    name: Research Intelligence & Literature Synthesis
+    type: skill
+    skill: engineering/research-intelligence
+    depends_on: []
+    inputs:
+      topic_brief: context/brief
+      rulebook_or_scope: context/rulebook
+    outputs:
+      - artifacts/research/literature-review.md
+    approval_required: false
+
+  - id: strategic_ideation
+    name: Strategic Ideation & Root Cause Analysis
+    type: skill
+    skill: engineering/strategic-ideation
+    depends_on:
+      - research_intelligence
+    inputs:
+      problem_brief: context/brief
+      literature_review: artifacts/research/literature-review.md
+    outputs:
+      - artifacts/ideation/idea-candidates.md
+    approval_required: false
+
+  - id: idea_approval
+    name: Human Idea Approval Gate
+    type: approval_gate
+    depends_on:
+      - strategic_ideation
+    inputs:
+      idea_candidates: artifacts/ideation/idea-candidates.md
+    outputs:
+      - knowledge/approved-idea.md
+    approval_required: true
+
+  - id: research_methodology
+    name: Research & Validation Methodology
+    type: skill
+    skill: engineering/research-methodology
+    depends_on:
+      - idea_approval
+    inputs:
+      research_questions: knowledge/approved-idea.md
+      domain_context: artifacts/research/literature-review.md
+    outputs:
+      - artifacts/methodology/research-design.md
+    approval_required: false
+
+  - id: market_intelligence
+    name: Market & Business Intelligence
+    type: skill
+    skill: engineering/market-business-intelligence
+    depends_on:
+      - idea_approval
+    inputs:
+      approved_idea: knowledge/approved-idea.md
+      research_evidence: artifacts/research/literature-review.md
+    outputs:
+      - artifacts/market/market-analysis.md
+    approval_required: false
+
+  - id: impactful_copywriting
+    name: Executive Summary & Persuasive Framing
+    type: skill
+    skill: engineering/impactful-copywriting
+    depends_on:
+      - market_intelligence
+    inputs:
+      core_concept: knowledge/approved-idea.md
+    outputs:
+      - artifacts/copy/messaging-framework.md
+    approval_required: false
+
+  - id: proposal_engineering
+    name: Indonesian Proposal Authoring
+    type: skill
+    skill: engineering/proposal-engineering
+    depends_on:
+      - research_methodology
+      - market_intelligence
+      - impactful_copywriting
+    inputs:
+      pedoman_or_template: context/rulebook
+      approved_idea: knowledge/approved-idea.md
+      literature_review: artifacts/research/literature-review.md
+      methodology: artifacts/methodology/research-design.md
+      market_analysis: artifacts/market/market-analysis.md
+    outputs:
+      - artifacts/proposal/proposal-draft.md
+    approval_required: true
+
+  - id: critical_reviewer
+    name: Adversarial Critical Review
+    type: skill
+    skill: engineering/critical-reviewer
+    depends_on:
+      - proposal_engineering
+    inputs:
+      target_artifact: artifacts/proposal/proposal-draft.md
+      rubric_or_criteria: context/rulebook
+    outputs:
+      - artifacts/review/critical-review.md
+    approval_required: false
+
+  - id: pitch_presentation
+    name: Pitch Deck & Q&A Engineering
+    type: skill
+    skill: engineering/pitch-presentation-engineering
+    depends_on:
+      - critical_reviewer
+    inputs:
+      proposal_or_concept: artifacts/proposal/proposal-draft.md
+      market_analysis: artifacts/market/market-analysis.md
+      critical_review: artifacts/review/critical-review.md
+    outputs:
+      - artifacts/pitch/pitch-deck.md
+    approval_required: false

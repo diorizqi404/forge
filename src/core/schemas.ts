@@ -10,7 +10,7 @@ export const ForgeYamlManifestSchema = z.object({
     description: z.string().max(1000).default(''),
     created_at: z.string().min(1),
   }),
-  packages: z.array(z.string().min(1)).default(['proposal']),
+  packages: z.array(z.string().min(1)).default(['engineering', 'proposal']),
   models: z
     .object({
       default: z.string().nullable().default(null),
@@ -77,6 +77,8 @@ export const SkillSchemaFileSchema = z
     name: z.string().min(1).regex(/^[a-z0-9-]+$/),
     version: z.string().min(1),
     description: z.string().min(1),
+    triggers: z.array(z.string().min(1)).default([]),
+    attribution: z.string().optional(),
     inputs: z.array(SkillInputDefSchema).default([]),
     outputs: z.array(SkillOutputDefSchema).min(1),
     model: z
@@ -91,8 +93,9 @@ export const SkillSchemaFileSchema = z
       .object({
         file_write: PermissionModeSchema.default('approval'),
         shell_execute: PermissionModeSchema.default('deny'),
+        external_network: PermissionModeSchema.default('deny'),
       })
-      .default({ file_write: 'approval', shell_execute: 'deny' }),
+      .default({ file_write: 'approval', shell_execute: 'deny', external_network: 'deny' }),
     approval: z
       .object({
         before_execution: z.boolean().default(false),

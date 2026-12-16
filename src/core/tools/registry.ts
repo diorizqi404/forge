@@ -6,6 +6,7 @@ import { resolveProjectPath } from '../security/paths.ts';
 import { sanitizeErrorMessage } from '../security/redact.ts';
 import type { ForgeStore } from '../storage/forge-store.ts';
 import type { ProjectRecord } from '../types.ts';
+import { fetchSafeWebPage, searchInternetAndScholarly } from './internet.ts';
 
 export interface ToolDefinition<TInput = unknown, TOutput = unknown> {
   name: string;
@@ -355,6 +356,45 @@ export class ToolRegistry {
               ? 'Exported DOCX via pandoc (verify competition template layout).'
               : `Pandoc exited with code ${res.code}. Inspect ${logRel}.`,
         };
+      },
+    });
+
+    this.register({
+      name: 'internet_search',
+      version: '1.0.0',
+      description:
+        'Search public web (DuckDuckGo) and academic literature (OpenAlex, Crossref, arXiv) with untrusted-data framing.',
+      readOnly: true,
+      externalNetwork: true,
+      approvalRequired: true,
+      inputSchema: z.object({
+        query: z.string().min(2).max(220),
+        mode: z.enum(['all', 'web', 'scholarly']).default('all'),
+        maxResults: z.number().int().min(1).max(15).default(6),
+      }),
+      execute: async (_ctx, input) => {
+        return searchInternetAndScholarly({
+          query: input.query,
+          mode: input.mode ?? 'all',
+          maxResults: input.maxResults ?? 6,
+        });
+      },
+    });
+
+    this.register({
+      name: 'web_fetch',
+      version: '1.0.0',
+      description:
+        'Fetch and extract readable text from an explicit public http/https URL (blocks private/loopback/metadata IPs).',
+      readOnly: true,
+      externalNetwork: true,
+      approvalRequired: true,
+      inputSchema: z.object({
+        url: z.string().min(8).max(1000),
+        maxChars: z.number().int().min(200).max(20000).default(8000),
+      }),
+      execute: async (_ctx, input) => {
+        return fetchSafeWebPage(input.url, input.maxChars ?? 8000);
       },
     });
   }

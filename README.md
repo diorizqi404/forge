@@ -110,16 +110,19 @@ Di dalam sesi interaktif:
   - `/status` — Ringkasan proyek aktif, model, workflow, dan pending approval
   - `/model` — Lihat daftar model dari OmniRoute
   - `/model <model-id>` — Pilih model secara manual untuk proyek aktif (tidak ada auto-routing)
-  - `/skills` — Lihat daftar skill package yang termuat (`proposal`)
+  - `/skills` — Lihat daftar skill package (`engineering` + `proposal`) dan workflow yang termuat
+  - `/search [--scholarly|--web] <query>` — Pencarian internet & jurnal akademik (`OpenAlex`, `Crossref`, `arXiv`)
   - `/context` — Inspeksi 6 layer context yang dikirim ke prompt
   - `/workflow` — Cek status langkah workflow terbaru
   - `/approve [id]` / `/reject [id] [alasan]` — Setujui atau tolak approval gate
   - `/clear` — Bersihkan tampilan log terminal
   - `/exit` — Keluar dari sesi
 
+> **Auto-Activation & Internet Search:** Saat Anda menulis prompt natural di chat interaktif, FORGE otomatis mendeteksi skill yang relevan dari paket `engineering` / `proposal` (atau gunakan `@nama-skill`). Jika izin `external_network` di `forge.yaml` bernilai `approval` (default), agent akan meminta `/approve` sebelum mencari ke internet; aktifkan mode otomatis per proyek via `forge permission external_network allow`.
+
 ### B. Perintah Eksplisit CLI (`forge ...`)
 
-Seluruh workflow juga bisa dijalankan langsung sebagai perintah CLI:
+Seluruh workflow, 8 engineering skill mandiri, dan pencarian internet juga bisa dijalankan langsung via CLI:
 
 ```bash
 # 1. Buat proyek baru yang terisolasi di ~/forge-workspaces/lomba-ai-2027
@@ -137,26 +140,34 @@ bun run forge model <model-id-pilihan-anda>
 bun run forge context add ./path/ke/rulebook.pdf --project lomba-ai-2027
 bun run forge context inspect --project lomba-ai-2027
 
-# 5. Inisialisasi & jalankan workflow Proposal Engineering
+# 5. Jalankan Engineering Skill secara mandiri atau cari literatur internet
+bun run forge skill list
+bun run forge skill run strategic-ideation "Evaluasi 3 konsep smart grid desa" --project lomba-ai-2027
+bun run forge search --scholarly "microgrid rural indonesia" --project lomba-ai-2027
+bun run forge permission external_network allow --project lomba-ai-2027
+
+# 6. Jalankan workflow komposabel (Engineering atau Proposal)
+bun run forge workflow list
+bun run forge workflow run engineering/full-innovation-proposal --project lomba-ai-2027
 bun run forge proposal init --project lomba-ai-2027
 bun run forge proposal run --project lomba-ai-2027
 
-# 6. Saat workflow berhenti di Approval Gate (ideation / final_approval / latex_compile):
+# 7. Saat workflow berhenti di Approval Gate (ideation / final_approval / latex_compile):
 bun run forge proposal status --project lomba-ai-2027
 bun run forge approve <approval-id> --project lomba-ai-2027
 # atau tolak tanpa mengubah file kanonik:
 bun run forge reject <approval-id> "Perlu revisi arsitektur" --project lomba-ai-2027
 
-# 7. Lanjutkan workflow atau rerun langkah tertentu:
+# 8. Lanjutkan workflow atau rerun langkah tertentu:
 bun run forge proposal resume --project lomba-ai-2027
 bun run forge proposal rerun ideation --project lomba-ai-2027
 
-# 8. Jalankan pre-export quality check & minta approval ekspor PDF/DOCX:
+# 9. Jalankan pre-export quality check & minta approval ekspor PDF/DOCX:
 bun run forge proposal review --project lomba-ai-2027
 bun run forge proposal export --format pdf --project lomba-ai-2027
 bun run forge proposal export --format docx --project lomba-ai-2027
 
-# 9. Lihat artefak & audit trail proyek:
+# 10. Lihat artefak & audit trail proyek:
 bun run forge artifacts --project lomba-ai-2027
 bun run forge history --project lomba-ai-2027
 ```

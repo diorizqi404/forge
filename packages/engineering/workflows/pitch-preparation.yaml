@@ -1,0 +1,39 @@
+name: pitch-preparation
+version: "1.0.0"
+description: Rapid pitch preparation pipeline combining persuasive value proposition framing, adversarial critique, and 10-slide presentation engineering.
+steps:
+  - id: impactful_copywriting
+    name: Value Proposition & Hook Framing
+    type: skill
+    skill: engineering/impactful-copywriting
+    depends_on: []
+    inputs:
+      core_concept: context/brief
+    outputs:
+      - artifacts/copy/messaging-framework.md
+    approval_required: false
+
+  - id: critical_reviewer
+    name: Investor & Jury Pre-Mortem Review
+    type: skill
+    skill: engineering/critical-reviewer
+    depends_on:
+      - impactful_copywriting
+    inputs:
+      target_artifact: artifacts/copy/messaging-framework.md
+    outputs:
+      - artifacts/review/critical-review.md
+    approval_required: false
+
+  - id: pitch_presentation
+    name: Slide Blueprint & Q&A Prep
+    type: skill
+    skill: engineering/pitch-presentation-engineering
+    depends_on:
+      - critical_reviewer
+    inputs:
+      proposal_or_concept: artifacts/copy/messaging-framework.md
+      critical_review: artifacts/review/critical-review.md
+    outputs:
+      - artifacts/pitch/pitch-deck.md
+    approval_required: false

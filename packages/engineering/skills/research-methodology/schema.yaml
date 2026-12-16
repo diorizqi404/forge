@@ -1,0 +1,47 @@
+name: research-methodology
+version: "1.0.0"
+description: Design research paradigms, sampling plans, unbiased survey questionnaires, neutral interview protocols, and statistical/technical validation methods.
+triggers:
+  - metodologi
+  - methodology
+  - penelitian
+  - survei
+  - survey
+  - kuesioner
+  - wawancara
+  - interview
+  - validasi
+  - sampling
+  - likert
+  - eksperimen
+  - pengujian
+attribution: Adapted from qualitative-research-skill and user-interview-skill open-source methodologies for FORGE.
+inputs:
+  - name: research_questions
+    type: markdown
+    required: true
+    description: Research objectives, approved idea, or hypotheses to test
+  - name: domain_context
+    type: markdown
+    required: false
+    description: Literature findings or competition requirements
+outputs:
+  - name: research_design
+    type: markdown
+    path: artifacts/methodology/research-design.md
+    description: Complete research design, unbiased instruments, and validation plan
+model:
+  capability_hints:
+    - reasoning
+    - structured_output
+  user_selectable: true
+  recommended_reasoning_effort: medium
+tools:
+  - project_file_read
+permissions:
+  file_write: approval
+  shell_execute: deny
+  external_network: deny
+approval:
+  before_execution: false
+  before_persisting_output: false

@@ -1,0 +1,47 @@
+name: strategic-ideation
+version: "1.0.0"
+description: Perform problem discovery, root cause analysis (5-Whys), divergent brainstorming, and weighted multi-criteria idea evaluation.
+triggers:
+  - ideation
+  - brainstorming
+  - problem discovery
+  - root cause
+  - akar masalah
+  - evaluasi ide
+  - inovasi
+  - konsep solusi
+  - ideasi
+  - 5 whys
+attribution: Adapted from obra/superpowers brainstorming methodology (MIT) for FORGE.
+inputs:
+  - name: problem_brief
+    type: markdown
+    required: true
+    description: Problem domain, brief, or competition context
+  - name: literature_review
+    type: markdown
+    required: false
+    description: Synthesized evidence from research-intelligence
+  - name: evaluation_criteria
+    type: markdown
+    required: false
+    description: Rubric weights or user selection constraints
+outputs:
+  - name: idea_candidates
+    type: markdown
+    path: artifacts/ideation/idea-candidates.md
+    description: Root cause analysis, candidate concepts, and weighted evaluation matrix
+model:
+  capability_hints:
+    - reasoning
+  user_selectable: true
+  recommended_reasoning_effort: high
+tools:
+  - project_file_read
+permissions:
+  file_write: approval
+  shell_execute: deny
+  external_network: deny
+approval:
+  before_execution: false
+  before_persisting_output: false

@@ -1,0 +1,49 @@
+name: impactful-copywriting
+version: "1.0.0"
+description: Craft persuasive narratives, headlines, value propositions, storytelling arcs, and executive summaries prioritizing clarity and verified benefits over buzzwords.
+triggers:
+  - copywriting
+  - persuasive
+  - storytelling
+  - headline
+  - tagline
+  - value proposition
+  - executive summary
+  - ringkasan eksekutif
+  - abstrak
+  - narasi
+  - copy
+attribution: Adapted from coreyhaines31/marketingskills copywriting principles (MIT) for FORGE.
+inputs:
+  - name: core_concept
+    type: markdown
+    required: true
+    description: Approved idea, product description, or proposal core
+  - name: target_audience
+    type: text
+    required: false
+    description: Competition jury, investors, academic committee, or target users
+  - name: draft_text
+    type: markdown
+    required: false
+    description: Existing draft to refine and sharpen
+outputs:
+  - name: messaging_framework
+    type: markdown
+    path: artifacts/copy/messaging-framework.md
+    description: Messaging hierarchy, headline options, value proposition, and executive summary
+model:
+  capability_hints:
+    - writing
+    - reasoning
+  user_selectable: true
+  recommended_reasoning_effort: medium
+tools:
+  - project_file_read
+permissions:
+  file_write: approval
+  shell_execute: deny
+  external_network: deny
+approval:
+  before_execution: false
+  before_persisting_output: false

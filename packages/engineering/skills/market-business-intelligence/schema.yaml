@@ -1,0 +1,55 @@
+name: market-business-intelligence
+version: "1.0.0"
+description: Analyze market sizing (TAM/SAM/SOM), competitive landscape, Business Model Canvas, unit economics, and commercialization opportunities grounded in evidence.
+triggers:
+  - market
+  - pasar
+  - analisis pasar
+  - kompetitor
+  - competitor
+  - bisnis
+  - business model
+  - model bisnis
+  - tam
+  - sam
+  - som
+  - peluang pasar
+  - monetisasi
+  - unit economics
+  - bmc
+attribution: Adapted from phuryn/pm-skills and open competitive-intelligence skill conventions for FORGE.
+inputs:
+  - name: approved_idea
+    type: markdown
+    required: true
+    description: Approved solution concept or product scope
+  - name: research_evidence
+    type: markdown
+    required: false
+    description: Market data or literature review inputs
+  - name: target_segment
+    type: text
+    required: false
+    description: Primary geography or buyer segment
+outputs:
+  - name: market_analysis
+    type: markdown
+    path: artifacts/market/market-analysis.md
+    description: Bottom-up market sizing, competitor matrix, and business model plan
+model:
+  capability_hints:
+    - reasoning
+    - structured_output
+  user_selectable: true
+  recommended_reasoning_effort: medium
+tools:
+  - project_file_read
+  - internet_search
+  - web_fetch
+permissions:
+  file_write: approval
+  shell_execute: deny
+  external_network: approval
+approval:
+  before_execution: false
+  before_persisting_output: false

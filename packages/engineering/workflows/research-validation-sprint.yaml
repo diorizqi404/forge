@@ -1,0 +1,39 @@
+name: research-validation-sprint
+version: "1.0.0"
+description: Focused empirical research sprint combining literature synthesis, unbiased survey/interview methodology design, and critical peer review.
+steps:
+  - id: research_intelligence
+    name: Literature & Evidence Synthesis
+    type: skill
+    skill: engineering/research-intelligence
+    depends_on: []
+    inputs:
+      topic_brief: context/brief
+    outputs:
+      - artifacts/research/literature-review.md
+    approval_required: false
+
+  - id: research_methodology
+    name: Study Design & Instruments
+    type: skill
+    skill: engineering/research-methodology
+    depends_on:
+      - research_intelligence
+    inputs:
+      research_questions: context/brief
+      domain_context: artifacts/research/literature-review.md
+    outputs:
+      - artifacts/methodology/research-design.md
+    approval_required: false
+
+  - id: critical_reviewer
+    name: Methodological Critical Review
+    type: skill
+    skill: engineering/critical-reviewer
+    depends_on:
+      - research_methodology
+    inputs:
+      target_artifact: artifacts/methodology/research-design.md
+    outputs:
+      - artifacts/review/critical-review.md
+    approval_required: false

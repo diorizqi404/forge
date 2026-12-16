@@ -88,11 +88,20 @@ export function ensureForgeHomeInitialized(): ForgeEnvironmentPaths {
     fs.writeFileSync(paths.modelsFile, YAML.stringify(modelsYaml), 'utf8');
   }
 
-  // Sync bundled proposal package into ~/.forge/packages/proposal
-  const bundledProposal = path.join(getBundledPackagesRoot(), 'proposal');
-  const installedProposal = path.join(paths.packagesDir, 'proposal');
-  if (fs.existsSync(bundledProposal)) {
-    fs.cpSync(bundledProposal, installedProposal, { recursive: true, force: true });
+  // Sync all bundled packages (engineering, proposal, etc.) into ~/.forge/packages/
+  const bundledRoot = getBundledPackagesRoot();
+  if (fs.existsSync(bundledRoot)) {
+    for (const entry of fs.readdirSync(bundledRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      const pkgSrc = path.join(bundledRoot, entry.name);
+      if (!fs.existsSync(path.join(pkgSrc, 'package.yaml'))) {
+        continue;
+      }
+      const pkgDest = path.join(paths.packagesDir, entry.name);
+      fs.cpSync(pkgSrc, pkgDest, { recursive: true, force: true });
+    }
   }
 
   return paths;

@@ -16,6 +16,8 @@ export interface ContextAssemblyOptions {
   store: ForgeStore;
   sessionId?: string | null;
   activeSkill?: SkillManifest | null;
+  secondarySkill?: SkillManifest | null;
+  availableSkills?: SkillManifest[];
   workflowInputs?: Record<string, string>;
   artifactPaths?: string[];
 }
@@ -57,22 +59,47 @@ export function assembleContext(options: ContextAssemblyOptions): ContextAssembl
   });
   promptBlocks.push(`## Layer 1: Global Instructions\n${globalInstructions}`);
 
-  // Layer 2: Package / Skill context
-  if (options.activeSkill) {
+  // Layer 2: Package / Skill context (progressive disclosure: catalog metadata + activated skill instructions)
+  const layer2Blocks: string[] = [];
+  if (options.availableSkills && options.availableSkills.length > 0 && !options.activeSkill) {
+    const catalogLines = options.availableSkills.map(
+      (s) => `- ${s.packageName}/${s.name}: ${s.description}`,
+    );
+    const catalogText = `Installed Forge Skills Catalog:\n${catalogLines.join('\n')}`;
+    layers.push({
+      layer: 'package_context',
+      source: 'forge://skills-catalog',
+      chars: catalogText.length,
+      estimatedTokens: estimateTokens(catalogText),
+      included: true,
+      reason: `${options.availableSkills.length} skill metadata entries (progressive disclosure)`,
+      preview: catalogText.slice(0, 140),
+    });
+    layer2Blocks.push(catalogText);
+  }
+
+  const activated = [options.activeSkill, options.secondarySkill].filter(
+    (s): s is SkillManifest => Boolean(s),
+  );
+  for (const [idx, skill] of activated.entries()) {
     const skillText = [
-      `Active Skill: ${options.activeSkill.packageName}.${options.activeSkill.name} (v${options.activeSkill.version})`,
-      options.activeSkill.instructions,
+      `${idx === 0 ? 'Primary Active Skill' : 'Supporting Skill'}: ${skill.packageName}/${skill.name} (v${skill.version})`,
+      skill.instructions,
     ].join('\n\n');
     layers.push({
       layer: 'package_context',
-      source: `package://${options.activeSkill.packageName}/skills/${options.activeSkill.name}/SKILL.md`,
+      source: `package://${skill.packageName}/skills/${skill.name}/SKILL.md`,
       chars: skillText.length,
       estimatedTokens: estimateTokens(skillText),
       included: true,
-      reason: 'Active workflow skill contract',
+      reason: idx === 0 ? 'Active skill contract' : 'Supporting auto-activated skill contract',
       preview: skillText.slice(0, 140),
     });
-    promptBlocks.push(`## Layer 2: Package & Skill Instructions\n${skillText}`);
+    layer2Blocks.push(skillText);
+  }
+
+  if (layer2Blocks.length > 0) {
+    promptBlocks.push(`## Layer 2: Package & Skill Instructions\n${layer2Blocks.join('\n\n')}`);
   }
 
   // Layer 3: Project context (strictly confined to active project root)

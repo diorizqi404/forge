@@ -202,6 +202,13 @@ export const MIGRATIONS: Migration[] = [
       CREATE INDEX IF NOT EXISTS idx_audit_project ON audit_events(project_id, created_at DESC);
     `,
   },
+  {
+    version: 2,
+    name: 'add_workflow_run_package_name',
+    sql: `
+      ALTER TABLE workflow_runs ADD COLUMN package_name TEXT NOT NULL DEFAULT 'proposal';
+    `,
+  },
 ];
 
 export function applyMigrations(db: SqliteDatabase): number[] {

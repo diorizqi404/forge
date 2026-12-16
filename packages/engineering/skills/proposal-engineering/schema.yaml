@@ -1,0 +1,58 @@
+name: proposal-engineering
+version: "1.0.0"
+description: Author Indonesian competition, innovation, research, business, and technology proposals adhering strictly to user guidelines or standard Indonesian academic conventions (EYD V, verifiable citations, methodology, and justified budget).
+triggers:
+  - proposal
+  - menyusun proposal
+  - buat proposal
+  - proposal perlombaan
+  - proposal inovasi
+  - proposal penelitian
+  - pkm
+  - gemastik
+  - karya tulis
+  - bab 1
+  - rab
+  - daftar pustaka
+attribution: Grounded in standard Indonesian academic writing guidelines (EYD V, APA/IEEE citation practices) and FORGE modular LaTeX pipeline.
+inputs:
+  - name: pedoman_or_template
+    type: markdown
+    required: false
+    description: User-supplied competition guideline, rulebook analysis, or template
+  - name: approved_idea
+    type: markdown
+    required: true
+    description: Approved concept or project scope
+  - name: literature_review
+    type: markdown
+    required: false
+    description: Verified references and state-of-the-art synthesis
+  - name: methodology
+    type: markdown
+    required: false
+    description: Research or engineering methodology and validation metrics
+  - name: market_analysis
+    type: markdown
+    required: false
+    description: Target market, feasibility, and budget/impact assumptions
+outputs:
+  - name: proposal_draft
+    type: markdown
+    path: artifacts/proposal/proposal-draft.md
+    description: Structured Indonesian proposal ready for critical review and LaTeX modular compilation
+model:
+  capability_hints:
+    - reasoning
+    - structured_output
+  user_selectable: true
+  recommended_reasoning_effort: high
+tools:
+  - project_file_read
+permissions:
+  file_write: approval
+  shell_execute: deny
+  external_network: deny
+approval:
+  before_execution: false
+  before_persisting_output: true

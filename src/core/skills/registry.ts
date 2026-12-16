@@ -149,10 +149,52 @@ export class SkillRegistry {
   }
 
   getSkill(packageName: string, skillName: string): SkillManifest | null {
-    return this.getPackage(packageName)?.skills.get(skillName) ?? null;
+    if (skillName.includes('/')) {
+      const [explicitPkg, explicitName] = skillName.split('/', 2);
+      if (explicitPkg && explicitName) {
+        return this.getPackage(explicitPkg)?.skills.get(explicitName) ?? null;
+      }
+    }
+    const direct = this.getPackage(packageName)?.skills.get(skillName);
+    if (direct) {
+      return direct;
+    }
+    for (const pkg of this.listPackages()) {
+      const found = pkg.skills.get(skillName);
+      if (found) {
+        return found;
+      }
+    }
+    return null;
+  }
+
+  listAllSkills(): SkillManifest[] {
+    const out: SkillManifest[] = [];
+    for (const pkg of this.listPackages()) {
+      for (const skill of pkg.skills.values()) {
+        out.push(skill);
+      }
+    }
+    return out;
   }
 
   getWorkflow(packageName: string, workflowName: string): WorkflowDefinition | null {
-    return this.getPackage(packageName)?.workflows.get(workflowName) ?? null;
+    if (workflowName.includes('/')) {
+      const [explicitPkg, explicitWf] = workflowName.split('/', 2);
+      if (explicitPkg && explicitWf) {
+        return this.getPackage(explicitPkg)?.workflows.get(explicitWf) ?? null;
+      }
+    }
+    const direct = this.getPackage(packageName)?.workflows.get(workflowName);
+    if (direct) {
+      return direct;
+    }
+    for (const pkg of this.listPackages()) {
+      const found = pkg.workflows.get(workflowName);
+      if (found) {
+        return found;
+      }
+    }
+    return null;
   }
 }

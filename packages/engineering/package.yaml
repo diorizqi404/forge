@@ -1,0 +1,16 @@
+name: engineering
+version: "1.0.0"
+description: Eight modular, composable Forge engineering skills covering research intelligence, strategic ideation, Indonesian academic/competition proposal engineering, copywriting, research methodology, market & business intelligence, critical review, and pitch presentation engineering.
+skills:
+  - research-intelligence
+  - strategic-ideation
+  - proposal-engineering
+  - impactful-copywriting
+  - research-methodology
+  - market-business-intelligence
+  - critical-reviewer
+  - pitch-presentation-engineering
+workflows:
+  - full-innovation-proposal
+  - research-validation-sprint
+  - pitch-preparation

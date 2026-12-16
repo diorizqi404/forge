@@ -1,0 +1,45 @@
+name: critical-reviewer
+version: "1.0.0"
+description: Conduct adversarial multi-lens reviews (Devil's Advocate, Jury, Academic, Investor) across ideas, research, proposals, or pitches with P0/P1/P2 triage and actionable recommendations.
+triggers:
+  - review
+  - kritisi
+  - kritik
+  - critical reviewer
+  - devil advocate
+  - evaluasi kelemahan
+  - audit
+  - cek proposal
+  - judge
+  - juri
+  - kelemahan
+  - rekomendasi perbaikan
+attribution: Adapted from tianmind-studio/expert-review-panel and OneWave-AI/claude-skills devils-advocate (MIT) for FORGE.
+inputs:
+  - name: target_artifact
+    type: markdown
+    required: true
+    description: Draft idea, research report, proposal, or pitch deck to critique
+  - name: rubric_or_criteria
+    type: markdown
+    required: false
+    description: Optional scoring rubric or rulebook requirements
+outputs:
+  - name: critical_review
+    type: markdown
+    path: artifacts/review/critical-review.md
+    description: Severity-ranked findings (P0/P1/P2), evidence audit, and GO/REVISE/NO-GO verdict
+model:
+  capability_hints:
+    - reasoning
+  user_selectable: true
+  recommended_reasoning_effort: high
+tools:
+  - project_file_read
+permissions:
+  file_write: approval
+  shell_execute: deny
+  external_network: deny
+approval:
+  before_execution: false
+  before_persisting_output: false

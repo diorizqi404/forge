@@ -237,7 +237,11 @@ async function startServer() {
 
   app.post('/api/terminal/stream', async (req, res) => {
     const abortController = new AbortController();
-    req.on('close', () => abortController.abort());
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        abortController.abort();
+      }
+    });
 
     try {
       const body = z
@@ -285,14 +289,38 @@ async function startServer() {
     }
   });
 
+  app.post('/api/projects/:slug/permission', (req, res) => {
+    try {
+      const project = getProjectOr404(req.params.slug, res);
+      if (!project) return;
+      const body = z
+        .object({
+          permissionKey: z.enum(['file_write', 'shell_execute', 'external_network']),
+          mode: z.enum(['allow', 'approval', 'deny']),
+        })
+        .parse(req.body);
+      orchestrator.setProjectPermission(project, body.permissionKey, body.mode);
+      res.json({ ok: true, permissionKey: body.permissionKey, mode: body.mode });
+    } catch (err) {
+      res.status(400).json({ error: sanitizeErrorMessage(err) });
+    }
+  });
+
   app.post('/api/projects/:slug/workflow/init', (req, res) => {
     try {
       const project = getProjectOr404(req.params.slug, res);
       if (!project) return;
+      const body = z
+        .object({
+          packageName: z.string().min(1).optional(),
+          workflowName: z.string().min(1).optional(),
+        })
+        .optional()
+        .parse(req.body);
       const state = orchestrator.workflowEngine.initRun({
         project,
-        packageName: 'proposal',
-        workflowName: 'standard-proposal',
+        packageName: body?.packageName ?? 'proposal',
+        workflowName: body?.workflowName ?? 'standard-proposal',
         globalSettings: orchestrator.getGlobalSettings(),
       });
       res.json(state);
@@ -305,20 +333,31 @@ async function startServer() {
     try {
       const project = getProjectOr404(req.params.slug, res);
       if (!project) return;
+      const body = z
+        .object({
+          packageName: z.string().min(1).optional(),
+          workflowName: z.string().min(1).optional(),
+        })
+        .optional()
+        .parse(req.body);
       let state = orchestrator.workflowEngine.getRunState(project);
-      if (!state) {
+      if (
+        !state ||
+        (body?.workflowName && state.run.workflowName !== body.workflowName) ||
+        (body?.packageName && state.run.packageName !== body.packageName)
+      ) {
         state = orchestrator.workflowEngine.initRun({
           project,
-          packageName: 'proposal',
-          workflowName: 'standard-proposal',
+          packageName: body?.packageName ?? 'proposal',
+          workflowName: body?.workflowName ?? 'standard-proposal',
           globalSettings: orchestrator.getGlobalSettings(),
         });
       }
       const next = await orchestrator.workflowEngine.runUntilBlocked({
         project,
         runId: state.run.id,
-        packageName: 'proposal',
-        workflowName: 'standard-proposal',
+        packageName: state.run.packageName || 'proposal',
+        workflowName: state.run.workflowName,
         aiProvider: orchestrator.getAIProvider(),
         globalSettings: orchestrator.getGlobalSettings(),
       });
@@ -339,8 +378,8 @@ async function startServer() {
       const next = await orchestrator.workflowEngine.runUntilBlocked({
         project,
         runId: state.run.id,
-        packageName: 'proposal',
-        workflowName: 'standard-proposal',
+        packageName: state.run.packageName || 'proposal',
+        workflowName: state.run.workflowName,
         aiProvider: orchestrator.getAIProvider(),
         globalSettings: orchestrator.getGlobalSettings(),
       });
@@ -355,12 +394,16 @@ async function startServer() {
       const project = getProjectOr404(req.params.slug, res);
       if (!project) return;
       const body = z.object({ runId: z.string(), stepId: z.string() }).parse(req.body);
+      const run = orchestrator.store.getWorkflowRun(body.runId, project.id);
+      if (!run) {
+        return res.status(404).json({ error: `Workflow run "${body.runId}" not found.` });
+      }
       orchestrator.workflowEngine.retryStep(project, body.runId, body.stepId);
       const next = await orchestrator.workflowEngine.runUntilBlocked({
         project,
         runId: body.runId,
-        packageName: 'proposal',
-        workflowName: 'standard-proposal',
+        packageName: run.packageName || 'proposal',
+        workflowName: run.workflowName,
         aiProvider: orchestrator.getAIProvider(),
         globalSettings: orchestrator.getGlobalSettings(),
       });
@@ -375,18 +418,23 @@ async function startServer() {
       const project = getProjectOr404(req.params.slug, res);
       if (!project) return;
       const body = z.object({ runId: z.string(), stepId: z.string() }).parse(req.body);
+      const run = orchestrator.store.getWorkflowRun(body.runId, project.id);
+      if (!run) {
+        return res.status(404).json({ error: `Workflow run "${body.runId}" not found.` });
+      }
+      const pkgName = run.packageName || 'proposal';
       const rerun = orchestrator.workflowEngine.rerunStepAndInvalidateDownstream(
         project,
         body.runId,
-        'proposal',
-        'standard-proposal',
+        pkgName,
+        run.workflowName,
         body.stepId,
       );
       const next = await orchestrator.workflowEngine.runUntilBlocked({
         project,
         runId: body.runId,
-        packageName: 'proposal',
-        workflowName: 'standard-proposal',
+        packageName: pkgName,
+        workflowName: run.workflowName,
         aiProvider: orchestrator.getAIProvider(),
         globalSettings: orchestrator.getGlobalSettings(),
       });
@@ -407,6 +455,32 @@ async function startServer() {
           rationale: z.string().optional(),
         })
         .parse(req.body);
+
+      const existing = orchestrator.store.getApprovalById(req.params.id, project.id);
+      if (existing?.actionType === 'network_search' && body.decision === 'approve' && existing.status === 'pending') {
+        orchestrator.approvalManager.approve(project, existing.id, {
+          rationale: body.rationale ?? 'Approved internet search via Web UI',
+        });
+        let mode: 'all' | 'web' | 'scholarly' = 'all';
+        let query = existing.description;
+        try {
+          const parsedUrl = new URL(existing.targetPath);
+          if (parsedUrl.hostname === 'web' || parsedUrl.hostname === 'scholarly' || parsedUrl.hostname === 'all') {
+            mode = parsedUrl.hostname;
+          }
+          const qParam = parsedUrl.searchParams.get('q');
+          if (qParam) query = qParam;
+        } catch {
+          // Fallback
+        }
+        const searchResult = await orchestrator.runInternetSearch({
+          project,
+          query,
+          mode,
+          explicitUserTrigger: true,
+        });
+        return res.json({ ok: true, workflowState: null, searchResult });
+      }
 
       const state = await orchestrator.workflowEngine.resolveApprovalAndContinue({
         project,

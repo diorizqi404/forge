@@ -79,7 +79,18 @@ function ForgeOpenTuiApp({ orchestrator, initialProjectSlug, onExit }: TuiAppPro
             userMessage: result.chatPrompt,
             signal: controller.signal,
           })) {
-            if (ev.type === 'delta') {
+            if (ev.type === 'skill_activated') {
+              const summary = ev.skills.map((s) => `${s.packageName}/${s.name}`).join(', ');
+              appendLine('system', `[Auto Skill] ${summary}`);
+            } else if (ev.type === 'agent_tool') {
+              const detail =
+                ev.status === 'completed'
+                  ? `${ev.count ?? 0} results`
+                  : ev.status === 'approval_required'
+                    ? `approval required (${ev.approvalId})`
+                    : ev.status;
+              appendLine('system', `[Agent Tool] ${ev.tool}: ${detail} ("${ev.query}")`);
+            } else if (ev.type === 'delta') {
               streamed += ev.text;
               setLines((prev) =>
                 prev.map((item) => (item.id === streamId ? { ...item, text: streamed } : item)),
@@ -266,7 +277,17 @@ export async function startInteractiveTerminal(
             sessionId: session.id,
             userMessage: res.chatPrompt,
           })) {
-            if (ev.type === 'delta') {
+            if (ev.type === 'skill_activated') {
+              console.log(`\n[Auto Skill] ${ev.skills.map((s) => `${s.packageName}/${s.name}`).join(', ')}`);
+            } else if (ev.type === 'agent_tool') {
+              const detail =
+                ev.status === 'completed'
+                  ? `${ev.count ?? 0} results`
+                  : ev.status === 'approval_required'
+                    ? `approval required (${ev.approvalId})`
+                    : ev.status;
+              console.log(`[Agent Tool] ${ev.tool}: ${detail} ("${ev.query}")`);
+            } else if (ev.type === 'delta') {
               process.stdout.write(ev.text);
             } else if (ev.type === 'error') {
               console.error(`\n[Error] ${ev.error}`);
